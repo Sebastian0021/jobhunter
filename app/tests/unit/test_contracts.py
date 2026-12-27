@@ -6,11 +6,11 @@ from app.shared.contracts import (
     ApplicationStatus,
     AppYamlConfig,
     AtsScoreOutput,
+    HermesModelsConfig,
     JobMatch,
     JobOffer,
     MasterFacts,
     ModelTaskRole,
-    OpenCodeModelsConfig,
     SalaryExpectation,
     ScoreGrade,
     ScraperRun,
@@ -131,23 +131,23 @@ def test_master_facts_enforces_evidence_id_format_and_uniqueness() -> None:
 @pytest.mark.parametrize(
     "bad_model",
     [
-        "opencode-go/glm-5.3#fast",
-        "opencode/deepseek-v4.1-fast",
-        "opencode-go/kimi-k3.1:FAST",
+        "glm-5.3#fast",
+        "kimi-k3.1-fast",
+        "qwen3.8-max:FAST",
     ],
 )
-def test_opencode_models_rejects_fast_variants(bad_model: str) -> None:
+def test_hermes_models_rejects_fast_variants(bad_model: str) -> None:
     with pytest.raises(ValidationError):
-        OpenCodeModelsConfig(scoring=bad_model)
+        HermesModelsConfig(scoring=bad_model)
 
 
-def test_opencode_models_defaults_match_zdr_adr() -> None:
-    models = OpenCodeModelsConfig()
-    assert models.extraction == "opencode/deepseek-v4.1-flash-free"
-    assert models.scoring == "opencode-go/glm-5.3#high"
-    assert models.tailoring == "opencode-go/kimi-k3.1-pro#high"
-    assert models.optimizer == "opencode-go/qwen4-max#high"
-    assert models.telegram_chat == "opencode-go/deepseek-v4.1-flash#low"
+def test_hermes_models_defaults_match_opencode_go_mvp() -> None:
+    models = HermesModelsConfig()
+    assert models.extraction == "glm-5.3"
+    assert models.scoring == "glm-5.3"
+    assert models.tailoring == "kimi-k3.1-pro"
+    assert models.optimizer == "qwen3.8-max"
+    assert models.telegram_chat == "glm-5.3"
 
 
 def test_utc_window_rejects_invalid_time_order_or_day() -> None:
@@ -201,9 +201,9 @@ def test_pipeline_and_config_contracts() -> None:
 
 
 def test_model_task_role_and_ats_score_output_strict_validation() -> None:
-    models = OpenCodeModelsConfig()
-    assert models.for_role(ModelTaskRole.SCORING) == "opencode-go/glm-5.3#high"
-    assert models.for_role(ModelTaskRole.TAILORING) == "opencode-go/kimi-k3.1-pro#high"
+    models = HermesModelsConfig()
+    assert models.for_role(ModelTaskRole.SCORING) == "glm-5.3"
+    assert models.for_role(ModelTaskRole.TAILORING) == "kimi-k3.1-pro"
 
     score = AtsScoreOutput(
         score_grade=ScoreGrade.B,

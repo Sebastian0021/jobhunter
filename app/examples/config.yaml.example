@@ -14,25 +14,20 @@ app:
   master_facts_path: "./data/profiles/master_facts.yaml"
 
 scheduler:
-  # Ventanas de exclusión en UTC (default: evitar picos L-V de DeepSeek)
-  excluded_utc_windows:
-    - days: ["mon", "tue", "wed", "thu", "fri"]
-      start_utc: "01:00"
-      end_utc: "04:00"
-    - days: ["mon", "tue", "wed", "thu", "fri"]
-      start_utc: "06:00"
-      end_utc: "10:00"
+  # Ventanas opcionales de exclusión en UTC (vacío por defecto con suscripción OpenCode Go)
+  excluded_utc_windows: []
 
-opencode:
-  provider: "opencode" # "opencode" | "mock"
+hermes:
+  provider: "hermes" # "hermes" | "mock"
+  model_provider: "opencode-go"
   timeout_seconds: 180
-  # Defaults ZDR (0 días de retención); prohibidas variantes Fast
+  # Modelos incluidos en la suscripción OpenCode Go (prohibidas variantes Fast)
   models:
-    extraction: "opencode/deepseek-v4.1-flash-free"
-    scoring: "opencode-go/glm-5.3#high"
-    tailoring: "opencode-go/kimi-k3.1-pro#high"
-    optimizer: "opencode-go/qwen4-max#high"
-    telegram_chat: "opencode-go/deepseek-v4.1-flash#low"
+    extraction: "glm-5.3"
+    scoring: "glm-5.3"
+    tailoring: "kimi-k3.1-pro"
+    optimizer: "qwen3.8-max"
+    telegram_chat: "glm-5.3"
 
 ingestors:
   - id: "public-json-api"

@@ -275,28 +275,15 @@ class UtcExclusionWindow(StrictModel):
 
 
 class SchedulerConfig(StrictModel):
-    excluded_utc_windows: list[UtcExclusionWindow] = Field(
-        default_factory=lambda: [
-            UtcExclusionWindow(
-                days=["mon", "tue", "wed", "thu", "fri"],
-                start_utc="01:00",
-                end_utc="04:00",
-            ),
-            UtcExclusionWindow(
-                days=["mon", "tue", "wed", "thu", "fri"],
-                start_utc="06:00",
-                end_utc="10:00",
-            ),
-        ]
-    )
+    excluded_utc_windows: list[UtcExclusionWindow] = Field(default_factory=list)
 
 
-class OpenCodeModelsConfig(StrictModel):
-    extraction: str = "opencode/deepseek-v4.1-flash-free"
-    scoring: str = "opencode-go/glm-5.3#high"
-    tailoring: str = "opencode-go/kimi-k3.1-pro#high"
-    optimizer: str = "opencode-go/qwen4-max#high"
-    telegram_chat: str = "opencode-go/deepseek-v4.1-flash#low"
+class HermesModelsConfig(StrictModel):
+    extraction: str = "glm-5.3"
+    scoring: str = "glm-5.3"
+    tailoring: str = "kimi-k3.1-pro"
+    optimizer: str = "qwen3.8-max"
+    telegram_chat: str = "glm-5.3"
 
     @field_validator("extraction", "scoring", "tailoring", "optimizer", "telegram_chat")
     @classmethod
@@ -314,10 +301,11 @@ class OpenCodeModelsConfig(StrictModel):
         return str(getattr(self, role.value))
 
 
-class OpenCodeConfig(StrictModel):
-    provider: Literal["opencode", "mock"] = "opencode"
+class HermesConfig(StrictModel):
+    provider: Literal["hermes", "mock"] = "hermes"
+    model_provider: str = Field(default="opencode-go", min_length=1)
     timeout_seconds: int = Field(default=180, ge=5, le=900)
-    models: OpenCodeModelsConfig = Field(default_factory=OpenCodeModelsConfig)
+    models: HermesModelsConfig = Field(default_factory=HermesModelsConfig)
 
 
 class IngestorConfig(StrictModel):
@@ -331,7 +319,7 @@ class AppYamlConfig(StrictModel):
     schema_version: Literal[1] = 1
     app: AppSettingsYaml = Field(default_factory=AppSettingsYaml)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
-    opencode: OpenCodeConfig = Field(default_factory=OpenCodeConfig)
+    hermes: HermesConfig = Field(default_factory=HermesConfig)
     ingestors: list[IngestorConfig] = Field(default_factory=list)
 
 

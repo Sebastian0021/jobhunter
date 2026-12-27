@@ -18,8 +18,9 @@ def test_load_app_config_and_master_facts_from_fixtures() -> None:
     cfg = load_app_config(FIXTURES_DIR / "config.yaml")
     facts = load_master_facts(FIXTURES_DIR / "profiles" / "master_facts.yaml")
 
-    assert cfg.opencode.provider == "mock"
-    assert len(cfg.scheduler.excluded_utc_windows) == 2
+    assert cfg.hermes.provider == "mock"
+    assert cfg.hermes.model_provider == "opencode-go"
+    assert cfg.scheduler.excluded_utc_windows == []
     assert len(facts.all_evidence_ids()) >= 4
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.shared.contracts import AppYamlConfig, MasterFacts, TrackProfile
@@ -59,8 +60,16 @@ class EnvSettings(BaseSettings):
     jobhunter_db_path: Path = Path("./data/jobs.sqlite")
     jobhunter_log_level: str = "INFO"
 
-    llm_provider: Literal["opencode", "mock"] = "opencode"
-    opencode_bin: str = "opencode"
+    llm_provider: Literal["hermes", "mock"] = "hermes"
+    hermes_bin: str = "hermes"
+    opencode_go_api_key: str = ""
+
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def _coerce_legacy_provider(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip().lower() == "opencode":
+            return "hermes"
+        return value
 
     apify_api_token: str = ""
     imap_host: str = ""
