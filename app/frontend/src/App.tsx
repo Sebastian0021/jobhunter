@@ -49,11 +49,13 @@ export function App() {
   const [prefilterOnly, setPrefilterOnly] = React.useState(true)
 
   const [selectedJobId, setSelectedJobId] = React.useState<number | null>(null)
-  const [selectedDetail, setSelectedDetail] = React.useState<JobDetailResponse | null>(null)
+  const [detailState, setDetailState] = React.useState<{
+    key: string | null
+    data: JobDetailResponse | null
+  }>({ key: null, data: null })
 
   const [bootLoading, setBootLoading] = React.useState(true)
   const [jobsLoading, setJobsLoading] = React.useState(false)
-  const [detailLoading, setDetailLoading] = React.useState(false)
   const [batchScoring, setBatchScoring] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
@@ -62,6 +64,9 @@ export function App() {
     () => tracks.find((t) => t.track_id === selectedTrackId) ?? null,
     [tracks, selectedTrackId]
   )
+
+  const activeDetailKey =
+    selectedJobId != null ? `${selectedJobId}:${selectedTrackId ?? "all"}` : null
 
   React.useEffect(() => {
     let cancelled = false
@@ -129,28 +134,25 @@ export function App() {
   }, [bootLoading, gradeFilter, prefilterOnly, refreshTick, search, selectedTrackId])
 
   React.useEffect(() => {
-    if (selectedJobId == null) return
+    if (selectedJobId == null || activeDetailKey == null) return
     let cancelled = false
     fetchJobDetail(selectedJobId, selectedTrackId ?? undefined)
       .then((detail) => {
-        if (!cancelled) setSelectedDetail(detail)
+        if (!cancelled) setDetailState({ key: activeDetailKey, data: detail })
       })
       .catch((err: unknown) => {
         if (cancelled) return
-        setSelectedDetail(null)
+        setDetailState({ key: activeDetailKey, data: null })
         toast.add({
           title: "No se pudo cargar el detalle",
           description: err instanceof Error ? err.message : undefined,
           type: "error",
         })
       })
-      .finally(() => {
-        if (!cancelled) setDetailLoading(false)
-      })
     return () => {
       cancelled = true
     }
-  }, [refreshTick, selectedJobId, selectedTrackId])
+  }, [activeDetailKey, refreshTick, selectedJobId, selectedTrackId])
 
   const triggerRefresh = React.useCallback(async () => {
     setJobsLoading(true)
@@ -184,16 +186,16 @@ export function App() {
   const handleInspectFromKanban = (jobId: number, trackId: string) => {
     setSelectedTrackId(trackId)
     setSelectedJobId(jobId)
-    setDetailLoading(true)
     setActiveTab("offers")
   }
 
   const handleSelectJob = (jobId: number) => {
-    setDetailLoading(true)
     setSelectedJobId(jobId)
   }
 
-  const visibleDetail = selectedJobId != null ? selectedDetail : null
+  const detailLoading = activeDetailKey !== null && detailState.key !== activeDetailKey
+  const visibleDetail =
+    activeDetailKey !== null && detailState.key === activeDetailKey ? detailState.data : null
 
   return (
     <Toaster>
