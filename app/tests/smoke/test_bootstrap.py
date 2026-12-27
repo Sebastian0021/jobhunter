@@ -10,10 +10,12 @@ def test_core_dependencies_importable() -> None:
     import fastapi
     import pydantic
     import pydantic_settings
+    import uvicorn
 
     assert fastapi.__version__
     assert pydantic.__version__
     assert pydantic_settings.__version__
+    assert uvicorn.__version__
 
 
 def test_example_templates_exist_and_parse_as_yaml() -> None:
