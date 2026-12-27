@@ -54,7 +54,8 @@ echo "==> [2/5] Lint y formato Python (ruff)"
 uv run --no-sync ruff check app/
 uv run --no-sync ruff format --check app/
 
-echo "==> [3/5] Typecheck TypeScript (tsc)"
+echo "==> [3/5] Typecheck TypeScript (tsc) + contratos OpenAPI sincronizados"
+./scripts/generate-openapi-types.sh --check
 pnpm --dir app/frontend exec tsc --noEmit
 
 echo "==> [4/5] Chequeo DRY (jscpd)"

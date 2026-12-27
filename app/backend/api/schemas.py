@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from app.shared.contracts import (
     ApplicationStatus,
@@ -19,11 +19,17 @@ from app.shared.contracts import (
 )
 
 
-class HealthLivenessResponse(StrictModel):
+class ApiModel(StrictModel):
+    """API contract base: defaulted fields are always serialized, so mark them required."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
+
+
+class HealthLivenessResponse(ApiModel):
     status: Literal["ok"] = "ok"
 
 
-class IngestorHealthItem(StrictModel):
+class IngestorHealthItem(ApiModel):
     ingestor_id: str
     ingestor_type: str
     enabled: bool
@@ -37,7 +43,7 @@ class IngestorHealthItem(StrictModel):
     total_runs: int = Field(default=0, ge=0)
 
 
-class ScraperHealthResponse(StrictModel):
+class ScraperHealthResponse(ApiModel):
     status: Literal["ok", "idle", "degraded"]
     healthy: bool
     active_tracks: int = Field(default=0, ge=0)
@@ -45,7 +51,7 @@ class ScraperHealthResponse(StrictModel):
     ingestors: list[IngestorHealthItem] = Field(default_factory=list)
 
 
-class TrackSummary(StrictModel):
+class TrackSummary(ApiModel):
     track_id: TrackSlug
     display_name: str
     enabled: bool
@@ -61,11 +67,11 @@ class TrackSummary(StrictModel):
     applications_count: int = Field(default=0, ge=0)
 
 
-class TracksListResponse(StrictModel):
+class TracksListResponse(ApiModel):
     tracks: list[TrackSummary] = Field(default_factory=list)
 
 
-class TrackMatchView(StrictModel):
+class TrackMatchView(ApiModel):
     job_id: int = Field(ge=1)
     track_id: TrackSlug
     prefilter_passed: bool = False
@@ -77,7 +83,7 @@ class TrackMatchView(StrictModel):
     scored_at: datetime | None = None
 
 
-class ApplicationSummaryView(StrictModel):
+class ApplicationSummaryView(ApiModel):
     job_id: int = Field(ge=1)
     track_id: TrackSlug
     status: ApplicationStatus
@@ -89,7 +95,7 @@ class ApplicationSummaryView(StrictModel):
     updated_at: datetime
 
 
-class JobSummaryView(StrictModel):
+class JobSummaryView(ApiModel):
     id: int = Field(ge=1)
     source_id: str
     external_id: str
@@ -105,62 +111,62 @@ class JobSummaryView(StrictModel):
     ingested_at: datetime
 
 
-class JobListItem(StrictModel):
+class JobListItem(ApiModel):
     job: JobSummaryView
     match: TrackMatchView | None = None
     application: ApplicationSummaryView | None = None
 
 
-class JobsListResponse(StrictModel):
+class JobsListResponse(ApiModel):
     total: int = Field(default=0, ge=0)
     items: list[JobListItem] = Field(default_factory=list)
 
 
-class JobDetailResponse(StrictModel):
+class JobDetailResponse(ApiModel):
     job: JobSummaryView
     description_raw: str
     matches: list[TrackMatchView] = Field(default_factory=list)
     applications: list[ApplicationSummaryView] = Field(default_factory=list)
 
 
-class KanbanApplicationItem(StrictModel):
+class KanbanApplicationItem(ApiModel):
     job: JobSummaryView
     match: TrackMatchView | None = None
     application: ApplicationSummaryView
 
 
-class ApplicationsListResponse(StrictModel):
+class ApplicationsListResponse(ApiModel):
     total: int = Field(default=0, ge=0)
     items: list[KanbanApplicationItem] = Field(default_factory=list)
 
 
-class BatchScoreRequest(StrictModel):
+class BatchScoreRequest(ApiModel):
     limit: int = Field(default=25, ge=1, le=200)
 
 
-class BatchScoreResponse(StrictModel):
+class BatchScoreResponse(ApiModel):
     scored_matches: int = Field(default=0, ge=0)
 
 
-class QaViolationView(StrictModel):
+class QaViolationView(ApiModel):
     code: str
     field_path: str
     message: str
 
 
-class CvHallucinationErrorResponse(StrictModel):
+class CvHallucinationErrorResponse(ApiModel):
     detail: str
     violations: list[QaViolationView] = Field(default_factory=list)
 
 
-class PrepareCvResponse(StrictModel):
+class PrepareCvResponse(ApiModel):
     application: ApplicationSummaryView
     cv_download_url: str
     form_answers: dict[str, str] = Field(default_factory=dict)
     evidence_ids_used: list[str] = Field(default_factory=list)
 
 
-class ApplicationUpdateRequest(StrictModel):
+class ApplicationUpdateRequest(ApiModel):
     status: ApplicationStatus
     notes: str | None = None
     form_answers: dict[str, str] | None = None

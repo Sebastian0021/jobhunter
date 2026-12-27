@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
+    "generate:types": "bash ../../scripts/generate-openapi-types.sh",
     "preview": "vite preview"
   },
   "dependencies": {
