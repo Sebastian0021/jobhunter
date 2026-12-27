@@ -546,7 +546,7 @@ class HermesClient:
         )
 
 
-def _row_to_job_offer(row: Any) -> JobOffer:
+def row_to_job_offer(row: Any) -> JobOffer:
     work_mode = WorkMode(row["work_mode"]) if row["work_mode"] else None
     return JobOffer(
         source_id=row["source_id"],
@@ -607,7 +607,7 @@ def score_pending_matches(
             track = bundle.tracks.get(row["track_id"])
             if track is None or not track.enabled:
                 continue
-            offer = _row_to_job_offer(row)
+            offer = row_to_job_offer(row)
 
             # Invariant: never hold an open SQLite transaction while Hermes executes
             assert not conn.in_transaction

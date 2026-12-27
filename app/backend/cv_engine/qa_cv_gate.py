@@ -478,6 +478,21 @@ def assert_tailored_cv_valid(
     return report
 
 
+def load_draft_facts_and_track(
+    draft_path: Path,
+    master_facts_path: Path,
+    track_path: Path,
+) -> tuple[TailoredCvDraft, MasterFacts, TrackProfile]:
+    """Load and validate TailoredCvDraft, MasterFacts, and TrackProfile from YAML/JSON files."""
+    raw_draft = yaml.safe_load(draft_path.read_text(encoding="utf-8"))
+    raw_track = yaml.safe_load(track_path.read_text(encoding="utf-8"))
+    return (
+        TailoredCvDraft.model_validate(raw_draft),
+        load_master_facts(master_facts_path),
+        TrackProfile.model_validate(raw_track),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fail-closed CV anti-hallucination gate")
     parser.add_argument("--draft", type=Path, required=True, help="JSON or YAML TailoredCvDraft")
@@ -487,12 +502,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--track", type=Path, required=True, help="Path to track <slug>.yaml")
     args = parser.parse_args(argv)
 
-    raw_draft = yaml.safe_load(args.draft.read_text(encoding="utf-8"))
-    raw_track = yaml.safe_load(args.track.read_text(encoding="utf-8"))
-    draft = TailoredCvDraft.model_validate(raw_draft)
-    track = TrackProfile.model_validate(raw_track)
-    master_facts = load_master_facts(args.master_facts)
-
+    draft, master_facts, track = load_draft_facts_and_track(
+        args.draft, args.master_facts, args.track
+    )
     report = validate_tailored_cv(draft, master_facts, track)
     print(report.to_json())
     return 0 if report.passed else 2

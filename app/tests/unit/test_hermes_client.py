@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.backend.ingestors.base import BaseIngestor, compute_dedup_hash
+from app.backend.ingestors.base import compute_dedup_hash
 from app.backend.llm.hermes_client import (
     HermesClient,
     HermesExecutionError,
@@ -29,21 +29,9 @@ from app.shared.contracts import (
     UtcExclusionWindow,
 )
 from app.shared.db import connect_db
+from app.tests.conftest import StaticTestIngestor
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
-
-
-class _StaticIngestor(BaseIngestor):
-    def __init__(self, ingestor_id: str, offers: list[JobOffer]) -> None:
-        self._id = ingestor_id
-        self._offers = offers
-
-    @property
-    def ingestor_id(self) -> str:
-        return self._id
-
-    def fetch(self) -> list[JobOffer]:
-        return list(self._offers)
 
 
 def test_is_in_excluded_utc_window_defaults_empty_and_supports_custom_quiet_hours() -> None:
@@ -241,7 +229,7 @@ def test_score_pending_matches_persists_outside_hermes_call(tmp_path: Path) -> N
     run_ingestion_pipeline(
         bundle,
         dry_run=False,
-        ingestors=[_StaticIngestor("public-json-api", [offer])],
+        ingestors=[StaticTestIngestor("public-json-api", [offer])],
     )
 
     scored_count = score_pending_matches(bundle)
