@@ -1,0 +1,46 @@
+# TEST FIXTURE ONLY — fictional technical track for multi-profile isolation tests.
+schema_version: 1
+
+track_id: "backend-systems"
+display_name: "Backend Systems"
+enabled: true
+
+target_roles:
+  - "Backend Engineer"
+  - "API Developer"
+required_keywords:
+  - "python"
+  - "sql"
+preferred_keywords:
+  - "fastapi"
+  - "docker"
+dealbreakers:
+  - "unpaid internship"
+
+locations:
+  - "Remote"
+work_modes:
+  - "remote"
+
+salary_expectation:
+  min: 3000
+  max: 5000
+  currency: "USD"
+  period: "monthly"
+
+availability: "Immediate"
+
+cv_settings:
+  locale: "en"
+  theme: "classic"
+  max_pages: 1
+  evidence_tags:
+    - "tech"
+
+ingestors:
+  - "public-json-api"
+
+form_answers:
+  introduction: "Backend engineer focused on reliable APIs and clean data flows."
+  salary_note: "Flexible depending on scope and benefits."
+  availability_note: "Available for full-time remote roles."

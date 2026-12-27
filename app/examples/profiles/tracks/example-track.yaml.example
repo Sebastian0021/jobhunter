@@ -1,0 +1,39 @@
+# ==============================================================================
+# job-hunter — Plantilla de perfil dinámico de búsqueda
+# Copiar a data/profiles/tracks/<slug>.yaml (crear tantos archivos como perfiles N).
+# ==============================================================================
+
+schema_version: 1
+
+track_id: "example-track"
+display_name: ""
+enabled: false
+
+target_roles: []
+required_keywords: []
+preferred_keywords: []
+dealbreakers: []
+
+locations: []
+work_modes: [] # remote | hybrid | onsite
+
+salary_expectation:
+  min: null
+  max: null
+  currency: ""
+  period: "monthly" # hourly | monthly | yearly
+
+availability: ""
+
+cv_settings:
+  locale: ""
+  theme: "classic"
+  max_pages: 1
+  evidence_tags: []
+
+ingestors: []
+
+form_answers:
+  introduction: ""
+  salary_note: ""
+  availability_note: ""

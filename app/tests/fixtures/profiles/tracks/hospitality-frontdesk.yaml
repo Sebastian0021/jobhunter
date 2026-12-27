@@ -1,0 +1,46 @@
+# TEST FIXTURE ONLY — fictional non-technical track for multi-profile isolation tests.
+schema_version: 1
+
+track_id: "hospitality-frontdesk"
+display_name: "Hospitality Front Desk"
+enabled: true
+
+target_roles:
+  - "Front Desk Coordinator"
+  - "Guest Services Representative"
+required_keywords:
+  - "reception"
+  - "guest"
+preferred_keywords:
+  - "reservations"
+  - "bilingual"
+dealbreakers:
+  - "night shift only"
+
+locations:
+  - "Local"
+work_modes:
+  - "onsite"
+
+salary_expectation:
+  min: 1400
+  max: 2100
+  currency: "EUR"
+  period: "monthly"
+
+availability: "2 weeks notice"
+
+cv_settings:
+  locale: "es"
+  theme: "sb2nov"
+  max_pages: 1
+  evidence_tags:
+    - "hospitality"
+
+ingestors:
+  - "imap-alerts"
+
+form_answers:
+  introduction: "Coordinador de recepción orientado a atención al huésped y gestión de turnos."
+  salary_note: "Conversable según jornada y beneficios."
+  availability_note: "Disponibilidad con 2 semanas de preaviso."

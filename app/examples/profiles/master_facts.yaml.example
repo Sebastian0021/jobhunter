@@ -1,0 +1,60 @@
+# ==============================================================================
+# job-hunter — Banco inmutable de hechos verificables (copiar a data/profiles/master_facts.yaml)
+# Regla anti-alucinación: cada hecho/métrica debe tener un ID [EVIDENCE:...].
+# NO incluir PII (teléfono, email personal, domicilio): se inyecta por CLI en RenderCV.
+# ==============================================================================
+
+schema_version: 1
+
+summary_facts: []
+  # - evidence_id: "EVIDENCE:SUMMARY-01"
+  #   statement: ""
+  #   tags: []
+
+experience: []
+  # - evidence_id: "EVIDENCE:EXP-01"
+  #   organization: ""
+  #   role: ""
+  #   start_date: "YYYY-MM"
+  #   end_date: "present"
+  #   location: ""
+  #   tags: []
+  #   highlights:
+  #     - evidence_id: "EVIDENCE:EXP-01-H1"
+  #       text: ""
+  #       metrics: []
+
+education: []
+  # - evidence_id: "EVIDENCE:EDU-01"
+  #   institution: ""
+  #   degree: ""
+  #   area: ""
+  #   start_date: "YYYY-MM"
+  #   end_date: "YYYY-MM"
+  #   tags: []
+
+skills: []
+  # - evidence_id: "EVIDENCE:SKILL-01"
+  #   category: ""
+  #   items: []
+  #   tags: []
+
+certifications: []
+  # - evidence_id: "EVIDENCE:CERT-01"
+  #   name: ""
+  #   issuer: ""
+  #   date: "YYYY-MM"
+  #   tags: []
+
+languages: []
+  # - evidence_id: "EVIDENCE:LANG-01"
+  #   language: ""
+  #   proficiency: ""
+
+projects: []
+  # - evidence_id: "EVIDENCE:PROJ-01"
+  #   name: ""
+  #   summary: ""
+  #   url: ""
+  #   tags: []
+  #   highlights: []

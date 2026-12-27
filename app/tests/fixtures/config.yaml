@@ -1,0 +1,45 @@
+# TEST FIXTURE ONLY — never loaded in production runtime.
+schema_version: 1
+
+app:
+  timezone: "UTC"
+  default_currency: ""
+  default_locale: ""
+  data_dir: "./data"
+  tracks_dir: "./data/profiles/tracks"
+  master_facts_path: "./data/profiles/master_facts.yaml"
+
+scheduler:
+  excluded_utc_windows:
+    - days: ["mon", "tue", "wed", "thu", "fri"]
+      start_utc: "01:00"
+      end_utc: "04:00"
+    - days: ["mon", "tue", "wed", "thu", "fri"]
+      start_utc: "06:00"
+      end_utc: "10:00"
+
+opencode:
+  provider: "mock"
+  timeout_seconds: 60
+  models:
+    extraction: "opencode/deepseek-v4.1-flash-free"
+    scoring: "opencode-go/glm-5.3#high"
+    tailoring: "opencode-go/kimi-k3.1-pro#high"
+    optimizer: "opencode-go/qwen4-max#high"
+    telegram_chat: "opencode-go/deepseek-v4.1-flash#low"
+
+ingestors:
+  - id: "public-json-api"
+    type: "json_api"
+    enabled: false
+    params:
+      base_url: "https://example.test/api/jobs"
+      queries: []
+
+  - id: "imap-alerts"
+    type: "imap_eml"
+    enabled: false
+    params:
+      allowed_senders: []
+      subject_keywords: []
+      lookback_hours: 48

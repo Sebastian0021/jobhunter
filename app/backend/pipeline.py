@@ -1,0 +1,344 @@
+"""Ingestion pipeline: fetch outside DB tx, deduplicate, log scraper_runs, prefilter."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.backend.ingestors import BaseIngestor, IngestorRegistry, default_registry
+from app.backend.prefilter import evaluate_offer_for_track
+from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
+from app.shared.contracts import JobOffer, ScraperRunStatus, TrackProfile
+from app.shared.db import init_db, write_transaction
+
+
+def _utc_iso_now() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class IngestorRunSummary:
+    ingestor_id: str
+    status: str
+    items_fetched: int
+    items_new: int
+    prefilter_passed: int
+    error_message: str | None = None
+
+
+@dataclass(frozen=True)
+class PipelineReport:
+    dry_run: bool
+    tracks_active: int
+    runs: list[IngestorRunSummary] = field(default_factory=list)
+
+    @property
+    def total_fetched(self) -> int:
+        return sum(r.items_fetched for r in self.runs)
+
+    @property
+    def total_new(self) -> int:
+        return sum(r.items_new for r in self.runs)
+
+    def to_json(self) -> str:
+        payload = {
+            "dry_run": self.dry_run,
+            "tracks_active": self.tracks_active,
+            "total_fetched": self.total_fetched,
+            "total_new": self.total_new,
+            "runs": [asdict(r) for r in self.runs],
+        }
+        return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def sync_tracks_to_db(conn: sqlite3.Connection, tracks: dict[str, TrackProfile]) -> int:
+    """Upsert metadata of 0..N dynamic tracks into SQLite for FK integrity."""
+    if not tracks:
+        return 0
+    now = _utc_iso_now()
+    with write_transaction(conn):
+        for track in tracks.values():
+            config_hash = hashlib.sha256(track.model_dump_json().encode("utf-8")).hexdigest()[:16]
+            conn.execute(
+                """
+                INSERT INTO tracks (track_id, display_name, enabled, config_hash, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    enabled = excluded.enabled,
+                    config_hash = excluded.config_hash,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    track.track_id,
+                    track.display_name or track.track_id,
+                    1 if track.enabled else 0,
+                    config_hash,
+                    now,
+                ),
+            )
+    return len(tracks)
+
+
+def _persist_ingestor_batch(
+    conn: sqlite3.Connection,
+    *,
+    ingestor_id: str,
+    started_at: str,
+    finished_at: str,
+    offers: list[JobOffer],
+    active_tracks: list[TrackProfile],
+    error_message: str | None,
+) -> IngestorRunSummary:
+    if error_message is not None:
+        status = ScraperRunStatus.ERROR
+        with write_transaction(conn):
+            conn.execute(
+                """
+                INSERT INTO scraper_runs
+                    (ingestor_id, status, started_at, finished_at, items_fetched,
+                     items_new, error_message)
+                VALUES (?, ?, ?, ?, 0, 0, ?);
+                """,
+                (ingestor_id, status.value, started_at, finished_at, error_message),
+            )
+        return IngestorRunSummary(
+            ingestor_id=ingestor_id,
+            status=status.value,
+            items_fetched=0,
+            items_new=0,
+            prefilter_passed=0,
+            error_message=error_message,
+        )
+
+    items_new = 0
+    prefilter_passed = 0
+    with write_transaction(conn):
+        for offer in offers:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO jobs (
+                    source_id, external_id, dedup_hash, title, company, url,
+                    location, work_mode, salary_min, salary_max, currency,
+                    description_raw, published_at, ingested_at, raw_payload_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    offer.source_id,
+                    offer.external_id,
+                    offer.dedup_hash,
+                    offer.title,
+                    offer.company,
+                    offer.url,
+                    offer.location,
+                    offer.work_mode.value if offer.work_mode else None,
+                    offer.salary_min,
+                    offer.salary_max,
+                    offer.currency,
+                    offer.description_raw,
+                    offer.published_at.isoformat() if offer.published_at else None,
+                    offer.ingested_at.isoformat(),
+                    json.dumps(offer.raw_payload, ensure_ascii=False, default=str),
+                ),
+            )
+            if cursor.rowcount > 0:
+                items_new += 1
+
+            row = conn.execute(
+                "SELECT id FROM jobs WHERE dedup_hash = ? OR (source_id = ? AND external_id = ?);",
+                (offer.dedup_hash, offer.source_id, offer.external_id),
+            ).fetchone()
+            if row is None:
+                continue
+            job_id = int(row["id"])
+
+            for track in active_tracks:
+                if track.ingestors and ingestor_id not in track.ingestors:
+                    continue
+                result = evaluate_offer_for_track(offer, track)
+                if result.passed:
+                    prefilter_passed += 1
+                conn.execute(
+                    """
+                    INSERT INTO job_matches (
+                        job_id, track_id, prefilter_passed,
+                        ats_keywords_matched_json, ats_keywords_missing_json, rationale
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(job_id, track_id) DO UPDATE SET
+                        prefilter_passed = excluded.prefilter_passed,
+                        ats_keywords_matched_json = excluded.ats_keywords_matched_json,
+                        ats_keywords_missing_json = excluded.ats_keywords_missing_json,
+                        rationale = excluded.rationale;
+                    """,
+                    (
+                        job_id,
+                        track.track_id,
+                        1 if result.passed else 0,
+                        json.dumps(result.matched_keywords, ensure_ascii=False),
+                        json.dumps(result.missing_keywords, ensure_ascii=False),
+                        result.reason,
+                    ),
+                )
+
+        status = ScraperRunStatus.SUCCESS if offers else ScraperRunStatus.ZERO_RESULTS
+        conn.execute(
+            """
+            INSERT INTO scraper_runs
+                (ingestor_id, status, started_at, finished_at, items_fetched, items_new)
+            VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            (ingestor_id, status.value, started_at, finished_at, len(offers), items_new),
+        )
+
+    return IngestorRunSummary(
+        ingestor_id=ingestor_id,
+        status=status.value,
+        items_fetched=len(offers),
+        items_new=items_new,
+        prefilter_passed=prefilter_passed,
+    )
+
+
+def _evaluate_dry_run_batch(
+    *,
+    ingestor_id: str,
+    offers: list[JobOffer],
+    seen_hashes: set[str],
+    active_tracks: list[TrackProfile],
+    error_message: str | None,
+) -> IngestorRunSummary:
+    if error_message is not None:
+        return IngestorRunSummary(
+            ingestor_id=ingestor_id,
+            status=ScraperRunStatus.ERROR.value,
+            items_fetched=0,
+            items_new=0,
+            prefilter_passed=0,
+            error_message=error_message,
+        )
+
+    items_new = 0
+    prefilter_passed = 0
+    for offer in offers:
+        if offer.dedup_hash not in seen_hashes:
+            seen_hashes.add(offer.dedup_hash)
+            items_new += 1
+        for track in active_tracks:
+            if track.ingestors and ingestor_id not in track.ingestors:
+                continue
+            if evaluate_offer_for_track(offer, track).passed:
+                prefilter_passed += 1
+
+    status = ScraperRunStatus.SUCCESS if offers else ScraperRunStatus.ZERO_RESULTS
+    return IngestorRunSummary(
+        ingestor_id=ingestor_id,
+        status=status.value,
+        items_fetched=len(offers),
+        items_new=items_new,
+        prefilter_passed=prefilter_passed,
+    )
+
+
+def run_ingestion_pipeline(
+    bundle: RuntimeBundle,
+    *,
+    dry_run: bool = False,
+    ingestors: list[BaseIngestor] | None = None,
+    registry: IngestorRegistry | None = None,
+) -> PipelineReport:
+    """Run all enabled ingestors (outside DB transactions), deduplicate, and prefilter."""
+    active_registry = registry or default_registry()
+    resolved_ingestors = (
+        ingestors
+        if ingestors is not None
+        else active_registry.build_enabled(bundle.config, bundle.env)
+    )
+    active_tracks = [t for t in bundle.tracks.values() if t.enabled]
+
+    conn: sqlite3.Connection | None = None
+    if not dry_run:
+        conn = init_db(bundle.env.jobhunter_db_path)
+        sync_tracks_to_db(conn, bundle.tracks)
+
+    runs: list[IngestorRunSummary] = []
+    dry_seen_hashes: set[str] = set()
+    try:
+        for ingestor in resolved_ingestors:
+            started_at = _utc_iso_now()
+            offers: list[JobOffer] = []
+            error_message: str | None = None
+            # Network/ingestor I/O strictly OUTSIDE any SQLite transaction
+            try:
+                offers = ingestor.fetch()
+            except Exception as exc:  # noqa: BLE001
+                error_message = f"{type(exc).__name__}: {exc}"
+            finished_at = _utc_iso_now()
+
+            if dry_run or conn is None:
+                runs.append(
+                    _evaluate_dry_run_batch(
+                        ingestor_id=ingestor.ingestor_id,
+                        offers=offers,
+                        seen_hashes=dry_seen_hashes,
+                        active_tracks=active_tracks,
+                        error_message=error_message,
+                    )
+                )
+            else:
+                runs.append(
+                    _persist_ingestor_batch(
+                        conn,
+                        ingestor_id=ingestor.ingestor_id,
+                        started_at=started_at,
+                        finished_at=finished_at,
+                        offers=offers,
+                        active_tracks=active_tracks,
+                        error_message=error_message,
+                    )
+                )
+    finally:
+        if conn is not None:
+            conn.close()
+
+    return PipelineReport(
+        dry_run=dry_run,
+        tracks_active=len(active_tracks),
+        runs=runs,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run job-hunter ingestion & $0 prefilter pipeline")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run ingestors and prefiltering without writing to SQLite.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional override path to config.yaml.",
+    )
+    args = parser.parse_args(argv)
+
+    env = EnvSettings()
+    if args.config is not None:
+        env = env.model_copy(update={"jobhunter_config_path": args.config})
+
+    bundle = load_runtime_bundle(env)
+    report = run_ingestion_pipeline(bundle, dry_run=args.dry_run)
+    print(report.to_json())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,54 @@
+# TEST FIXTURE ONLY — fictional evidence bank (zero real data, zero PII).
+schema_version: 1
+
+summary_facts:
+  - evidence_id: "EVIDENCE:SUMMARY-TECH-01"
+    statement: "Built and maintained REST APIs and background workers for distributed services."
+    tags: ["tech"]
+  - evidence_id: "EVIDENCE:SUMMARY-HOSP-01"
+    statement: "Coordinated front-desk check-ins, scheduling, and multilingual guest support."
+    tags: ["hospitality"]
+
+experience:
+  - evidence_id: "EVIDENCE:EXP-TECH-01"
+    organization: "Northstar Ledger Labs"
+    role: "Backend Engineer"
+    start_date: "2022-03"
+    end_date: "2025-01"
+    location: "Remote"
+    tags: ["tech"]
+    highlights:
+      - evidence_id: "EVIDENCE:EXP-TECH-01-H1"
+        text: "Reduced API p95 latency by 35% through query indexing and caching."
+        metrics: ["35%"]
+  - evidence_id: "EVIDENCE:EXP-HOSP-01"
+    organization: "Harborview Inn"
+    role: "Front Desk Coordinator"
+    start_date: "2020-01"
+    end_date: "2022-02"
+    location: "On-site"
+    tags: ["hospitality"]
+    highlights:
+      - evidence_id: "EVIDENCE:EXP-HOSP-01-H1"
+        text: "Managed 80+ daily guest check-ins with a 98% satisfaction score."
+        metrics: ["80+", "98%"]
+
+education: []
+skills:
+  - evidence_id: "EVIDENCE:SKILL-TECH-01"
+    category: "Backend"
+    items: ["Python", "SQLite", "FastAPI"]
+    tags: ["tech"]
+  - evidence_id: "EVIDENCE:SKILL-HOSP-01"
+    category: "Guest Operations"
+    items: ["Reservation Systems", "Shift Scheduling", "Conflict Resolution"]
+    tags: ["hospitality"]
+certifications: []
+languages:
+  - evidence_id: "EVIDENCE:LANG-01"
+    language: "English"
+    proficiency: "Fluent"
+  - evidence_id: "EVIDENCE:LANG-02"
+    language: "Spanish"
+    proficiency: "Native"
+projects: []

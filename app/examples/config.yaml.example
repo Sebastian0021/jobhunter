@@ -1,0 +1,68 @@
+# ==============================================================================
+# job-hunter — Configuración general de ejemplo (copiar a data/config.yaml)
+# Cero valores personales, países, idiomas o portales activos hardcodeados.
+# ==============================================================================
+
+schema_version: 1
+
+app:
+  timezone: "UTC"
+  default_currency: ""
+  default_locale: ""
+  data_dir: "./data"
+  tracks_dir: "./data/profiles/tracks"
+  master_facts_path: "./data/profiles/master_facts.yaml"
+
+scheduler:
+  # Ventanas de exclusión en UTC (default: evitar picos L-V de DeepSeek)
+  excluded_utc_windows:
+    - days: ["mon", "tue", "wed", "thu", "fri"]
+      start_utc: "01:00"
+      end_utc: "04:00"
+    - days: ["mon", "tue", "wed", "thu", "fri"]
+      start_utc: "06:00"
+      end_utc: "10:00"
+
+opencode:
+  provider: "opencode" # "opencode" | "mock"
+  timeout_seconds: 180
+  # Defaults ZDR (0 días de retención); prohibidas variantes Fast
+  models:
+    extraction: "opencode/deepseek-v4.1-flash-free"
+    scoring: "opencode-go/glm-5.3#high"
+    tailoring: "opencode-go/kimi-k3.1-pro#high"
+    optimizer: "opencode-go/qwen4-max#high"
+    telegram_chat: "opencode-go/deepseek-v4.1-flash#low"
+
+ingestors:
+  - id: "public-json-api"
+    type: "json_api"
+    enabled: false
+    params:
+      base_url: ""
+      queries: []
+
+  - id: "jobspy-default"
+    type: "jobspy"
+    enabled: false
+    params:
+      sites: []
+      country_indeed: ""
+      location: ""
+      results_wanted: 25
+      hours_old: 72
+
+  - id: "apify-regional"
+    type: "apify"
+    enabled: false
+    params:
+      actor_id: ""
+      input_payload: {}
+
+  - id: "imap-alerts"
+    type: "imap_eml"
+    enabled: false
+    params:
+      allowed_senders: []
+      subject_keywords: []
+      lookback_hours: 48

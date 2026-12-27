@@ -1,0 +1,26 @@
+# Git worktrees
+.worktrees/
+
+# Environment & secrets (USER_PATHS)
+.env
+.env.*
+!.env.example
+
+# User data, SQLite DBs, personal YAMLs & generated PDFs (USER_PATHS)
+data/
+
+# Python isolated environment & caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Frontend isolated environment & build outputs
+node_modules/
+app/frontend/node_modules/
+app/frontend/dist/
+
+# OS junk
+.DS_Store
+Thumbs.db

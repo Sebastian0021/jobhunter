@@ -1,0 +1,1 @@
+"""job-hunter application package."""
