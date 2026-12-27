@@ -3,95 +3,32 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
-import yaml
 from fastapi.testclient import TestClient
 
 from app.backend.api.main import create_app
-from app.backend.pipeline import sync_tracks_to_db
-from app.shared.config import EnvSettings, load_runtime_bundle
+from app.shared.config import EnvSettings
 from app.shared.db import init_db, write_transaction
+from app.tests.api_env import build_api_test_env
 
-FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
+
+def _ingestors(imap_enabled: bool) -> list[dict[str, object]]:
+    return [
+        {"id": "gob-json", "type": "json_api", "enabled": True, "params": {}},
+        {"id": "imap-alerts", "type": "imap_eml", "enabled": imap_enabled, "params": {}},
+    ]
 
 
 def _make_blank_env(tmp_path: Path) -> EnvSettings:
-    data_dir = tmp_path / "data"
-    tracks_dir = data_dir / "profiles" / "tracks"
-    tracks_dir.mkdir(parents=True, exist_ok=True)
-    config_path = data_dir / "config.yaml"
-    config_path.write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": 1,
-                "app": {
-                    "data_dir": str(data_dir),
-                    "tracks_dir": str(tracks_dir),
-                    "master_facts_path": str(data_dir / "profiles" / "master_facts.yaml"),
-                },
-                "hermes": {"provider": "mock"},
-                "ingestors": [
-                    {"id": "gob-json", "type": "json_api", "enabled": True, "params": {}},
-                    {"id": "imap-alerts", "type": "imap_eml", "enabled": False, "params": {}},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    return EnvSettings(
-        _env_file=None,
-        jobhunter_data_dir=data_dir,
-        jobhunter_config_path=config_path,
-        jobhunter_db_path=data_dir / "jobs.sqlite",
-        llm_provider="mock",
-    )
+    return build_api_test_env(tmp_path, ingestors=_ingestors(False), with_profiles=False)
 
 
 def _make_populated_env(tmp_path: Path) -> EnvSettings:
-    data_dir = tmp_path / "data"
-    profiles_dir = data_dir / "profiles"
-    tracks_dir = profiles_dir / "tracks"
-    tracks_dir.mkdir(parents=True, exist_ok=True)
-
-    shutil.copy2(
-        FIXTURES_DIR / "profiles" / "master_facts.yaml",
-        profiles_dir / "master_facts.yaml",
-    )
-    for track_yaml in (FIXTURES_DIR / "profiles" / "tracks").glob("*.yaml"):
-        shutil.copy2(track_yaml, tracks_dir / track_yaml.name)
-
-    config_path = data_dir / "config.yaml"
-    config_path.write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": 1,
-                "app": {
-                    "data_dir": str(data_dir),
-                    "tracks_dir": str(tracks_dir),
-                    "master_facts_path": str(profiles_dir / "master_facts.yaml"),
-                },
-                "hermes": {"provider": "mock"},
-                "ingestors": [
-                    {"id": "gob-json", "type": "json_api", "enabled": True, "params": {}},
-                    {"id": "imap-alerts", "type": "imap_eml", "enabled": True, "params": {}},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    env = EnvSettings(
-        _env_file=None,
-        jobhunter_data_dir=data_dir,
-        jobhunter_config_path=config_path,
-        jobhunter_db_path=data_dir / "jobs.sqlite",
-        llm_provider="mock",
-    )
-    bundle = load_runtime_bundle(env)
+    env = build_api_test_env(tmp_path, ingestors=_ingestors(True))
+    data_dir = env.jobhunter_data_dir
     conn = init_db(env.jobhunter_db_path)
     try:
-        sync_tracks_to_db(conn, bundle.tracks)
         with write_transaction(conn):
             conn.execute(
                 """

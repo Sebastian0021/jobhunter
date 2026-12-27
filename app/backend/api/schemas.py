@@ -132,3 +132,35 @@ class KanbanApplicationItem(StrictModel):
 class ApplicationsListResponse(StrictModel):
     total: int = Field(default=0, ge=0)
     items: list[KanbanApplicationItem] = Field(default_factory=list)
+
+
+class BatchScoreRequest(StrictModel):
+    limit: int = Field(default=25, ge=1, le=200)
+
+
+class BatchScoreResponse(StrictModel):
+    scored_matches: int = Field(default=0, ge=0)
+
+
+class QaViolationView(StrictModel):
+    code: str
+    field_path: str
+    message: str
+
+
+class CvHallucinationErrorResponse(StrictModel):
+    detail: str
+    violations: list[QaViolationView] = Field(default_factory=list)
+
+
+class PrepareCvResponse(StrictModel):
+    application: ApplicationSummaryView
+    cv_download_url: str
+    form_answers: dict[str, str] = Field(default_factory=dict)
+    evidence_ids_used: list[str] = Field(default_factory=list)
+
+
+class ApplicationUpdateRequest(StrictModel):
+    status: ApplicationStatus
+    notes: str | None = None
+    form_answers: dict[str, str] | None = None

@@ -11,25 +11,32 @@ from typing import Any, Literal
 from app.backend.api.schemas import (
     ApplicationsListResponse,
     ApplicationSummaryView,
+    ApplicationUpdateRequest,
+    BatchScoreResponse,
     IngestorHealthItem,
     JobDetailResponse,
     JobListItem,
     JobsListResponse,
     JobSummaryView,
     KanbanApplicationItem,
+    PrepareCvResponse,
     ScraperHealthResponse,
     TrackMatchView,
     TracksListResponse,
     TrackSummary,
 )
-from app.shared.config import RuntimeBundle
+from app.backend.cv_engine.rendercv_runner import prepare_tailored_cv_for_job
+from app.backend.llm.hermes_client import HermesClient, row_to_job_offer, score_pending_matches
+from app.backend.pipeline import sync_tracks_to_db
+from app.backend.prefilter import evaluate_offer_for_track
+from app.shared.config import PiiSettings, RuntimeBundle
 from app.shared.contracts import (
     ApplicationStatus,
     ScoreGrade,
     ScraperRunStatus,
     WorkMode,
 )
-from app.shared.db import init_db
+from app.shared.db import init_db, write_transaction
 
 
 def _parse_dt(raw: str | None) -> datetime | None:
@@ -525,3 +532,334 @@ def list_applications(
             )
         )
     return ApplicationsListResponse(total=len(items), items=items)
+
+
+def _utc_iso_now() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def score_single_job_for_track(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    track_id: str,
+    client: HermesClient | None = None,
+) -> TrackMatchView:
+    """Score one job offer for a dynamic track strictly outside any SQLite transaction."""
+    track = bundle.tracks.get(track_id)
+    if track is None:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        sync_tracks_to_db(conn, bundle.tracks)
+        job_row = conn.execute(
+            """
+            SELECT source_id, external_id, dedup_hash, title, company, url,
+                   location, work_mode, salary_min, salary_max, currency, description_raw
+            FROM jobs
+            WHERE id = ?;
+            """,
+            (job_id,),
+        ).fetchone()
+        if job_row is None:
+            msg = f"Job id {job_id} not found"
+            raise KeyError(msg)
+        existing_match = conn.execute(
+            "SELECT prefilter_passed FROM job_matches WHERE job_id = ? AND track_id = ?;",
+            (job_id, track_id),
+        ).fetchone()
+        offer = row_to_job_offer(job_row)
+        prefilter_passed = (
+            bool(existing_match["prefilter_passed"])
+            if existing_match is not None
+            else evaluate_offer_for_track(offer, track).passed
+        )
+    finally:
+        conn.close()
+
+    active_client = client or HermesClient.from_bundle(bundle)
+    score_out = active_client.score_offer(
+        offer,
+        track,
+        bundle.master_facts,
+        respect_exclusion_windows=False,
+    )
+    scored_at = _utc_iso_now()
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        with write_transaction(conn):
+            conn.execute(
+                """
+                INSERT INTO job_matches (
+                    job_id, track_id, prefilter_passed, score_grade, score_numeric,
+                    ats_keywords_matched_json, ats_keywords_missing_json, rationale, scored_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, track_id) DO UPDATE SET
+                    score_grade = excluded.score_grade,
+                    score_numeric = excluded.score_numeric,
+                    ats_keywords_matched_json = excluded.ats_keywords_matched_json,
+                    ats_keywords_missing_json = excluded.ats_keywords_missing_json,
+                    rationale = excluded.rationale,
+                    scored_at = excluded.scored_at;
+                """,
+                (
+                    job_id,
+                    track_id,
+                    1 if prefilter_passed else 0,
+                    score_out.score_grade.value,
+                    score_out.score_numeric,
+                    json.dumps(score_out.ats_keywords_matched, ensure_ascii=False),
+                    json.dumps(score_out.ats_keywords_missing, ensure_ascii=False),
+                    score_out.rationale,
+                    scored_at,
+                ),
+            )
+        saved_row = conn.execute(
+            f"SELECT {_MATCH_SELECT_COLUMNS} FROM job_matches AS jm "
+            "WHERE jm.job_id = ? AND jm.track_id = ?;",
+            (job_id, track_id),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    view = _row_to_match_view(saved_row, prefix="m_") if saved_row is not None else None
+    if view is None:
+        msg = f"Failed to reload job_match for job {job_id} and track {track_id!r}"
+        raise RuntimeError(msg)
+    return view
+
+
+def run_batch_scoring(
+    bundle: RuntimeBundle,
+    *,
+    limit: int = 25,
+    client: HermesClient | None = None,
+) -> BatchScoreResponse:
+    """Sync dynamic tracks and score pending prefiltered offers via Hermes outside DB tx."""
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        sync_tracks_to_db(conn, bundle.tracks)
+    finally:
+        conn.close()
+
+    scored = score_pending_matches(
+        bundle,
+        client=client,
+        limit=limit,
+        respect_exclusion_windows=False,
+    )
+    return BatchScoreResponse(scored_matches=scored)
+
+
+def prepare_cv_for_job_and_track(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    track_id: str,
+    pii: PiiSettings | None = None,
+    client: HermesClient | None = None,
+) -> PrepareCvResponse:
+    """Run 1-click Hermes tailoring + fail-closed QA gate + offline RenderCV PDF generation."""
+    if track_id not in bundle.tracks:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        sync_tracks_to_db(conn, bundle.tracks)
+    finally:
+        conn.close()
+
+    artifact = prepare_tailored_cv_for_job(
+        bundle,
+        job_id=job_id,
+        track_id=track_id,
+        pii=pii,
+        client=client,
+    )
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        app_row = conn.execute(
+            f"SELECT {_APP_SELECT_COLUMNS} FROM applications AS a "
+            "WHERE a.job_id = ? AND a.track_id = ?;",
+            (job_id, track_id),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    app_view = (
+        _row_to_application_view(
+            app_row,
+            data_dir=bundle.env.jobhunter_data_dir,
+            prefix="a_",
+        )
+        if app_row is not None
+        else None
+    )
+    if app_view is None or app_view.cv_download_url is None:
+        msg = f"Application PDF record missing after render for job {job_id} ({track_id})"
+        raise RuntimeError(msg)
+
+    return PrepareCvResponse(
+        application=app_view,
+        cv_download_url=app_view.cv_download_url,
+        form_answers=artifact.form_answers,
+        evidence_ids_used=artifact.evidence_ids_used,
+    )
+
+
+def get_verified_cv_pdf_path(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    track_id: str,
+) -> Path:
+    """Return the verified PDF path inside jobhunter_data_dir or raise 404 errors."""
+    if track_id not in bundle.tracks:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        row = conn.execute(
+            "SELECT cv_pdf_path FROM applications WHERE job_id = ? AND track_id = ?;",
+            (job_id, track_id),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        msg = f"Application not found for job {job_id} and track {track_id!r}"
+        raise KeyError(msg)
+
+    safe_path = resolve_safe_cv_pdf_path(row["cv_pdf_path"], bundle.env.jobhunter_data_dir)
+    if safe_path is None:
+        msg = f"Verified CV PDF not available for job {job_id} and track {track_id!r}"
+        raise FileNotFoundError(msg)
+    return safe_path
+
+
+def upsert_application_for_job(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    track_id: str,
+    update: ApplicationUpdateRequest,
+) -> KanbanApplicationItem:
+    """Create or update an application Kanban state under BEGIN IMMEDIATE."""
+    track = bundle.tracks.get(track_id)
+    if track is None:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    now = _utc_iso_now()
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        sync_tracks_to_db(conn, bundle.tracks)
+        job_exists = conn.execute("SELECT 1 FROM jobs WHERE id = ?;", (job_id,)).fetchone()
+        if job_exists is None:
+            msg = f"Job id {job_id} not found"
+            raise KeyError(msg)
+
+        with write_transaction(conn):
+            existing = conn.execute(
+                """
+                SELECT cv_pdf_path, form_answers_json, notes, applied_at
+                FROM applications
+                WHERE job_id = ? AND track_id = ?;
+                """,
+                (job_id, track_id),
+            ).fetchone()
+
+            cv_pdf_path = existing["cv_pdf_path"] if existing is not None else None
+            if update.form_answers is not None:
+                answers_json = json.dumps(update.form_answers, ensure_ascii=False)
+            elif existing is not None and existing["form_answers_json"]:
+                answers_json = str(existing["form_answers_json"])
+            else:
+                defaults = {
+                    key: val
+                    for key, val in (
+                        ("introduction", track.form_answers.introduction),
+                        ("salary_note", track.form_answers.salary_note),
+                        ("availability_note", track.form_answers.availability_note),
+                    )
+                    if val.strip()
+                }
+                answers_json = json.dumps(defaults, ensure_ascii=False)
+
+            notes = (
+                update.notes
+                if update.notes is not None
+                else (existing["notes"] if existing is not None else None)
+            )
+            existing_applied = existing["applied_at"] if existing is not None else None
+            applied_at = (
+                existing_applied
+                if existing_applied
+                else (now if update.status == ApplicationStatus.APPLIED else None)
+            )
+
+            conn.execute(
+                """
+                INSERT INTO applications (
+                    job_id, track_id, status, cv_pdf_path, form_answers_json,
+                    notes, applied_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, track_id) DO UPDATE SET
+                    status = excluded.status,
+                    cv_pdf_path = excluded.cv_pdf_path,
+                    form_answers_json = excluded.form_answers_json,
+                    notes = excluded.notes,
+                    applied_at = excluded.applied_at,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    job_id,
+                    track_id,
+                    update.status.value,
+                    cv_pdf_path,
+                    answers_json,
+                    notes,
+                    applied_at,
+                    now,
+                ),
+            )
+
+        joined = conn.execute(
+            f"""
+            SELECT {_JOB_SELECT_COLUMNS}, {_MATCH_SELECT_COLUMNS}, {_APP_SELECT_COLUMNS}
+            FROM applications AS a
+            JOIN jobs AS j ON j.id = a.job_id
+            LEFT JOIN job_matches AS jm ON jm.job_id = a.job_id AND jm.track_id = a.track_id
+            WHERE a.job_id = ? AND a.track_id = ?;
+            """,
+            (job_id, track_id),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if joined is None:
+        msg = f"Failed to reload application for job {job_id} and track {track_id!r}"
+        raise RuntimeError(msg)
+
+    app_view = _row_to_application_view(
+        joined,
+        data_dir=bundle.env.jobhunter_data_dir,
+        prefix="a_",
+    )
+    if app_view is None:
+        msg = f"Invalid application state for job {job_id} and track {track_id!r}"
+        raise RuntimeError(msg)
+
+    return KanbanApplicationItem(
+        job=_row_to_job_summary(joined, prefix="j_"),
+        match=_row_to_match_view(joined, prefix="m_"),
+        application=app_view,
+    )
