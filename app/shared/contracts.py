@@ -69,6 +69,14 @@ class ScraperRunStatus(StrEnum):
     ERROR = "error"
 
 
+class ModelTaskRole(StrEnum):
+    EXTRACTION = "extraction"
+    SCORING = "scoring"
+    TAILORING = "tailoring"
+    OPTIMIZER = "optimizer"
+    TELEGRAM_CHAT = "telegram_chat"
+
+
 # ---------------------------------------------------------------------------
 # Dynamic multi-profile (1..N) search tracks
 # ---------------------------------------------------------------------------
@@ -302,6 +310,9 @@ class OpenCodeModelsConfig(StrictModel):
             raise ValueError(msg)
         return cleaned
 
+    def for_role(self, role: ModelTaskRole) -> str:
+        return str(getattr(self, role.value))
+
 
 class OpenCodeConfig(StrictModel):
     provider: Literal["opencode", "mock"] = "opencode"
@@ -378,3 +389,80 @@ class ScraperRun(BaseModel):
     items_fetched: int = Field(default=0, ge=0)
     items_new: int = Field(default=0, ge=0)
     error_message: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Cognitive worker & anti-hallucination CV contracts (zero PII)
+# ---------------------------------------------------------------------------
+
+
+class AtsScoreOutput(StrictModel):
+    score_grade: ScoreGrade
+    score_numeric: float = Field(ge=0, le=100)
+    ats_keywords_matched: list[str] = Field(default_factory=list)
+    ats_keywords_missing: list[str] = Field(default_factory=list)
+    rationale: str = Field(min_length=1)
+
+
+class TailoredTextClaim(StrictModel):
+    evidence_id: EvidenceId
+    text: str = Field(min_length=1)
+
+
+class TailoredExperienceItem(StrictModel):
+    evidence_id: EvidenceId
+    organization: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    start_date: str = Field(min_length=1)
+    end_date: str = "present"
+    location: str = ""
+    highlights: list[TailoredTextClaim] = Field(default_factory=list)
+
+
+class TailoredProjectItem(StrictModel):
+    evidence_id: EvidenceId
+    name: str = Field(min_length=1)
+    summary: str = ""
+    url: str = ""
+    highlights: list[TailoredTextClaim] = Field(default_factory=list)
+
+
+class TailoredEducationItem(StrictModel):
+    evidence_id: EvidenceId
+    institution: str = Field(min_length=1)
+    degree: str = Field(min_length=1)
+    area: str = ""
+    start_date: str = ""
+    end_date: str = ""
+
+
+class TailoredSkillGroup(StrictModel):
+    evidence_id: EvidenceId
+    category: str = Field(min_length=1)
+    items: list[str] = Field(default_factory=list)
+
+
+class TailoredCertificationItem(StrictModel):
+    evidence_id: EvidenceId
+    name: str = Field(min_length=1)
+    issuer: str = ""
+    date: str = ""
+
+
+class TailoredLanguageItem(StrictModel):
+    evidence_id: EvidenceId
+    language: str = Field(min_length=1)
+    proficiency: str = ""
+
+
+class TailoredCvDraft(StrictModel):
+    track_id: TrackSlug
+    headline: str = ""
+    summary: list[TailoredTextClaim] = Field(default_factory=list)
+    experience: list[TailoredExperienceItem] = Field(default_factory=list)
+    projects: list[TailoredProjectItem] = Field(default_factory=list)
+    education: list[TailoredEducationItem] = Field(default_factory=list)
+    skills: list[TailoredSkillGroup] = Field(default_factory=list)
+    certifications: list[TailoredCertificationItem] = Field(default_factory=list)
+    languages: list[TailoredLanguageItem] = Field(default_factory=list)
+    form_answers: dict[str, str] = Field(default_factory=dict)

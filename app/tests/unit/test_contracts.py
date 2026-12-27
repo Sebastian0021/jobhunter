@@ -5,14 +5,17 @@ from app.shared.contracts import (
     ApplicationRecord,
     ApplicationStatus,
     AppYamlConfig,
+    AtsScoreOutput,
     JobMatch,
     JobOffer,
     MasterFacts,
+    ModelTaskRole,
     OpenCodeModelsConfig,
     SalaryExpectation,
     ScoreGrade,
     ScraperRun,
     ScraperRunStatus,
+    TailoredCvDraft,
     TrackProfile,
     UtcExclusionWindow,
 )
@@ -195,3 +198,79 @@ def test_pipeline_and_config_contracts() -> None:
     assert app_record.status == ApplicationStatus.APPLIED
     assert run.status == ScraperRunStatus.SUCCESS
     assert cfg.schema_version == 1
+
+
+def test_model_task_role_and_ats_score_output_strict_validation() -> None:
+    models = OpenCodeModelsConfig()
+    assert models.for_role(ModelTaskRole.SCORING) == "opencode-go/glm-5.3#high"
+    assert models.for_role(ModelTaskRole.TAILORING) == "opencode-go/kimi-k3.1-pro#high"
+
+    score = AtsScoreOutput(
+        score_grade=ScoreGrade.B,
+        score_numeric=81.5,
+        ats_keywords_matched=["python", "fastapi"],
+        ats_keywords_missing=["docker"],
+        rationale="Strong backend alignment with minor containerization gap.",
+    )
+    assert score.score_grade == ScoreGrade.B
+
+    with pytest.raises(ValidationError):
+        AtsScoreOutput.model_validate(
+            {
+                "score_grade": "A",
+                "score_numeric": 95,
+                "rationale": "ok",
+                "unexpected_pii": "secret@example.org",
+            }
+        )
+
+
+def test_tailored_cv_draft_requires_evidence_ids_and_forbids_pii_fields() -> None:
+    draft = TailoredCvDraft.model_validate(
+        {
+            "track_id": "backend-systems",
+            "headline": "Backend Engineer",
+            "summary": [
+                {
+                    "evidence_id": "EVIDENCE:SUMMARY-TECH-01",
+                    "text": "Built and maintained REST APIs for distributed services.",
+                }
+            ],
+            "experience": [
+                {
+                    "evidence_id": "EVIDENCE:EXP-TECH-01",
+                    "organization": "Northstar Ledger Labs",
+                    "role": "Backend Engineer",
+                    "start_date": "2022-03",
+                    "end_date": "2025-01",
+                    "location": "Remote",
+                    "highlights": [
+                        {
+                            "evidence_id": "EVIDENCE:EXP-TECH-01-H1",
+                            "text": "Reduced API p95 latency by 35% via query indexing.",
+                        }
+                    ],
+                }
+            ],
+            "skills": [
+                {
+                    "evidence_id": "EVIDENCE:SKILL-TECH-01",
+                    "category": "Backend",
+                    "items": ["Python", "SQLite", "FastAPI"],
+                }
+            ],
+            "form_answers": {"introduction": "Focused on reliable APIs."},
+        }
+    )
+    assert draft.track_id == "backend-systems"
+    assert draft.experience[0].highlights[0].evidence_id == "EVIDENCE:EXP-TECH-01-H1"
+
+    # PII fields like name, email, phone must be strictly forbidden on TailoredCvDraft
+    for forbidden_key in ("name", "email", "phone"):
+        with pytest.raises(ValidationError):
+            TailoredCvDraft.model_validate(
+                {
+                    "track_id": "backend-systems",
+                    forbidden_key: "leaked-value",
+                }
+            )

@@ -38,9 +38,25 @@ else
   echo "[init] Dependencias app/frontend/node_modules detectadas."
 fi
 
-# 4. Smoke test básico de ambos runtimes
+# 4. Pre-calentar caché aislada de Typst dentro de .venv para render PDF 100% offline
+TYPST_ISOLATED_CACHE="$REPO_ROOT/.venv/share/typst-cache"
+if [[ ! -d "$TYPST_ISOLATED_CACHE/typst/packages/preview" ]]; then
+  echo "[init] Pre-calentando paquetes Typst en .venv/share/typst-cache..."
+  mkdir -p "$TYPST_ISOLATED_CACHE"
+  XDG_CACHE_HOME="$TYPST_ISOLATED_CACHE" uv run --no-sync python -c '
+import subprocess, sys, tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as td:
+    p = Path(td) / "warmup.yaml"
+    p.write_text("cv:\n  name: Warmup\n  sections:\n    summary:\n      - Warmup.\n", encoding="utf-8")
+    rcbin = Path(sys.executable).with_name("rendercv")
+    subprocess.run([str(rcbin), "render", str(p), "-nomd", "-nohtml", "-nopng", "-q"], check=True, cwd=td)
+'
+fi
+
+# 5. Smoke test básico de ambos runtimes
 echo "[init] Ejecutando smoke test Python..."
-uv run --no-sync python -c "import fastapi, pydantic, pydantic_settings, yaml; print('[init] python-ok')"
+uv run --no-sync python -c "import fastapi, pydantic, pydantic_settings, rendercv, yaml; print('[init] python-ok')"
 
 echo "[init] Ejecutando smoke test TypeScript..."
 pnpm --dir app/frontend exec tsc --noEmit
