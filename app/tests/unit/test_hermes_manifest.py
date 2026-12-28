@@ -102,6 +102,9 @@ def test_cron_manifest_and_gateway_config_respect_dynamic_opencode_go_models(
     assert "--no-agent" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
     assert jobs_by_id["job-hunter-career-optimizer"]["model"] == "qwen3.8-max"
     assert jobs_by_id["job-hunter-career-optimizer"]["skill"] == "job-hunter-career-optimizer"
+    assert jobs_by_id["job-hunter-db-backup"]["mode"] == "no-agent"
+    assert jobs_by_id["job-hunter-db-backup"]["token_cost"] == 0
+    assert "--no-agent" in jobs_by_id["job-hunter-db-backup"]["hermes_cli_command"]
 
     serialized = json.dumps(manifest)
     assert "secret-bot-token" not in serialized

@@ -65,6 +65,7 @@ def build_cron_manifest(
     ingest_schedule: str = "0 */4 * * *",
     digest_schedule: str = "0 8 * * *",
     optimizer_schedule: str = "0 10 * * 0",
+    backup_schedule: str = "30 3 * * *",
 ) -> dict[str, Any]:
     """Generate dynamic Hermes cron recipes reading model routing from data/config.yaml."""
     resolved_root = repo_root.resolve()
@@ -101,8 +102,15 @@ def build_cron_manifest(
         "optimizer-run",
         "--respect-quiet-hours",
     ]
+    backup_cmd = [
+        python_bin,
+        "-m",
+        "app.hermes.cli",
+        "backup-db",
+    ]
 
     ingest_shell = shlex.join(ingest_cmd)
+    backup_shell = shlex.join(backup_cmd)
     digest_prompt = (
         f"Run `{shlex.join(digest_cmd)}` inside `{resolved_root}` and deliver the resulting "
         "PII-free daily job digest to the Telegram owner."
@@ -169,6 +177,22 @@ def build_cron_manifest(
                 f"--skill {shlex.quote(f'{SKILL_PREFIX}career-optimizer')} "
                 f"--deliver telegram "
                 f"--prompt {shlex.quote(optimizer_prompt)}"
+            ),
+        },
+        {
+            "id": "job-hunter-db-backup",
+            "description": (
+                "Zero-token daily online SQLite WAL backup with integrity check and rotation."
+            ),
+            "mode": "no-agent",
+            "token_cost": 0,
+            "schedule": backup_schedule,
+            "deliver": "telegram-on-error",
+            "command": backup_cmd,
+            "hermes_cli_command": (
+                f"hermes cron add job-hunter-db-backup --no-agent "
+                f"--schedule {shlex.quote(backup_schedule)} "
+                f"--command {shlex.quote(backup_shell)}"
             ),
         },
     ]

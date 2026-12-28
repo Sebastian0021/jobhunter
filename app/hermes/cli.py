@@ -36,6 +36,7 @@ from app.hermes.profiles import (
     save_track_profile_yaml,
     update_env_vars,
 )
+from app.shared.backup import BackupIntegrityError, backup_sqlite_db
 from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle, load_runtime_bundle
 
 
@@ -290,6 +291,17 @@ def _cmd_check_setup(args: argparse.Namespace, env: EnvSettings, bundle: Runtime
     return 0
 
 
+def _cmd_backup_db(args: argparse.Namespace, env: EnvSettings) -> int:
+    backup_dir = args.backup_dir or (env.jobhunter_data_dir / "backups")
+    result = backup_sqlite_db(
+        env.jobhunter_db_path,
+        backup_dir,
+        keep_last=args.keep_last,
+    )
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.hermes.cli",
@@ -356,6 +368,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument("--hermes-home", type=Path, default=None)
 
+    p_backup = sub.add_parser(
+        "backup-db", help="Run a WAL-safe online SQLite backup with integrity check and rotation."
+    )
+    p_backup.add_argument("--backup-dir", type=Path, default=None)
+    p_backup.add_argument("--keep-last", type=int, default=14)
+
     return parser
 
 
@@ -388,12 +406,20 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_gateway_config(bundle)
         if args.command == "check-setup":
             return _cmd_check_setup(args, env, bundle)
+        if args.command == "backup-db":
+            return _cmd_backup_db(args, env)
         parser.error(f"Unknown command: {args.command}")
         return 2
     except TelegramAuthError as exc:
         print(f"AUTH ERROR: {exc}", file=sys.stderr)
         return 2
-    except (PiiViolationError, ValueError, KeyError, FileNotFoundError) as exc:
+    except (
+        PiiViolationError,
+        BackupIntegrityError,
+        ValueError,
+        KeyError,
+        FileNotFoundError,
+    ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
