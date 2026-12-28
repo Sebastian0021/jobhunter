@@ -21,7 +21,7 @@ from app.hermes.manifest import (
     sync_skills_to_hermes_home,
 )
 from app.shared.config import EnvSettings, PiiSettings, load_runtime_bundle
-from app.shared.contracts import AppYamlConfig, HermesConfig, HermesModelsConfig
+from app.shared.contracts import AppYamlConfig, HermesConfig, HermesModelsConfig, TrackProfile
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SKILLS_SRC = REPO_ROOT / "app" / "skills"
@@ -409,8 +409,11 @@ def test_install_agent_guide_covers_one_prompt_flow_and_safety_rules() -> None:
         "HEALTHCHECKS_PING_URL",
         "./scripts/backup-db.sh",
         "job-hunter-db-backup",
+        "linkedin_guest",
+        "Palabras y Pesos",
     ):
         assert required_snippet in text, f"INSTALL_AGENT.md missing {required_snippet!r}"
+    assert "solo lectura IMAP" not in text
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     for required_snippet in (
@@ -418,9 +421,69 @@ def test_install_agent_guide_covers_one_prompt_flow_and_safety_rules() -> None:
         "Uptime Kuma",
         "Healthchecks.io",
         "./scripts/backup-db.sh",
+        "computrabajo",
+        "indeed_cffi",
+        "linkedin_guest",
+        "Palabras y Pesos",
+        "recalculate-scores",
     ):
         assert required_snippet in readme, f"README.md missing {required_snippet!r}"
 
     bootstrap_text = (REPO_ROOT / "scripts" / "bootstrap-hermes.sh").read_text(encoding="utf-8")
     assert "--docker" in bootstrap_text
     assert "docker compose" in bootstrap_text
+
+
+def test_example_templates_cover_hybrid_ingestors_and_weighted_scoring() -> None:
+    config_path = REPO_ROOT / "app" / "examples" / "config.yaml.example"
+    raw_config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    cfg = AppYamlConfig.model_validate(raw_config)
+
+    ingestors_by_type = {ing.type: ing for ing in cfg.ingestors}
+    for required_type in ("computrabajo", "indeed_cffi", "linkedin_guest", "aeok"):
+        assert required_type in ingestors_by_type, (
+            f"config.yaml.example missing ingestor type {required_type!r}"
+        )
+        assert ingestors_by_type[required_type].enabled is False
+    assert all(not ing.enabled for ing in cfg.ingestors)
+    config_text = config_path.read_text(encoding="utf-8").lower()
+    assert "ar.computrabajo.com" not in config_text
+    assert "ar.indeed.com" not in config_text
+
+    track_path = (
+        REPO_ROOT / "app" / "examples" / "profiles" / "tracks" / "example-track.yaml.example"
+    )
+    raw_track = yaml.safe_load(track_path.read_text(encoding="utf-8"))
+    assert "search_queries" in raw_track
+    assert "lexical_scoring" in raw_track
+    assert "keyword_weights" in raw_track["lexical_scoring"]
+
+    track = TrackProfile.model_validate(raw_track)
+    assert track.enabled is False
+    assert track.search_queries == []
+    assert track.lexical_scoring.keyword_weights == {}
+    assert track.lexical_scoring.required_keywords_mode == "any"
+
+
+def test_skills_reflect_hybrid_search_engine_and_unified_weights() -> None:
+    onboarding = (SKILLS_SRC / "profile-onboarding" / "SKILL.md").read_text(encoding="utf-8")
+    for snippet in (
+        "computrabajo",
+        "indeed_cffi",
+        "linkedin_guest",
+        "aeok",
+        "search_queries",
+        "keyword_weights",
+        "enforce_locations",
+        "required_keywords_mode",
+    ):
+        assert snippet in onboarding, f"profile-onboarding SKILL.md missing {snippet!r}"
+    assert "únicamente alertas por correo mediante el conector `imap_eml`" not in onboarding
+
+    ats_scorer = (SKILLS_SRC / "ats-scorer" / "SKILL.md").read_text(encoding="utf-8")
+    for snippet in ("lexical_scoring", "keyword_weights", "dealbreakers"):
+        assert snippet in ats_scorer, f"ats-scorer SKILL.md missing {snippet!r}"
+
+    optimizer = (SKILLS_SRC / "career-optimizer" / "SKILL.md").read_text(encoding="utf-8")
+    for snippet in ("search_queries", "keyword_weights", "lexical_scoring"):
+        assert snippet in optimizer, f"career-optimizer SKILL.md missing {snippet!r}"

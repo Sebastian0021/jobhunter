@@ -17,9 +17,9 @@ El sistema arranca completamente en blanco (`0` perfiles, sin país, idioma, mon
    - Nunca reenvíes `CANDIDATE_*` en prompts hacia subagentes (`ats-scorer`, `cv-tailor-rendercv`, `career-optimizer`).
 3. **Cero Hardcoding / Multi-Perfil (`1..N`):** no asumas perfiles fijos ni industria, país, zona horaria, moneda o idioma. Pregunta cuántos perfiles quiere crear (puede ser 1 o varios con objetivos distintos) y qué `slug` prefiere para cada uno (`a-z`, `0-9`, `-`).
 4. **Hechos Verificables (`[EVIDENCE:...]`):** cada logro, puesto, educación, skill, idioma, certificación o proyecto en `master_facts.yaml` debe llevar un `evidence_id` único con formato `EVIDENCE:CATEGORIA-NN` (por ejemplo `EVIDENCE:EXP-01`, `EVIDENCE:EXP-01-H1`, `EVIDENCE:SKILL-01`) y `tags` temáticos para poder cruzar o aislar perfiles. Nunca inventes fechas, cargos ni métricas.
-5. **Cumplimiento ToS (LinkedIn y modelos):**
-   - Para LinkedIn, configura únicamente alertas por correo mediante el conector `imap_eml` de solo lectura (prohibido scrapear o automatizar LinkedIn).
-   - En `data/config.yaml`, mantén `hermes.model_provider: opencode-go` y jamás configures variantes `Fast` de modelos.
+5. **Cumplimiento ToS y runtime (LinkedIn y modelos):**
+   - Para LinkedIn, configura el conector guest público `linkedin_guest` (solo lectura HTML sobre los endpoints guest públicos, sin login, cookies ni navegador headless; prohibido *auto-apply* o automatización autenticada). El conector `imap_eml` queda solo como opción voluntaria si el usuario prefiere alertas por correo, nunca obligatorio.
+   - En `data/config.yaml`, mantén `hermes.model_provider: opencode-go`, jamás configures variantes `Fast` de modelos y no invoques herramientas externas fuera del flujo CLI.
 
 ## Guion de Entrevista (breve, por etapas)
 
@@ -57,8 +57,13 @@ rm -f /tmp/jh_facts.json
 ### Etapa 3 — Perfiles dinámicos de búsqueda (`1..N` en `data/profiles/tracks/<slug>.yaml`)
 Por cada perfil que el usuario quiera activar, pregunta:
 - Nombre visible y `track_id` (`slug` en minúsculas con guiones).
-- Roles objetivo (`target_roles`), keywords obligatorias (`required_keywords`), preferidas (`preferred_keywords`) y exclusiones (`dealbreakers`).
-- Ubicaciones, modalidades (`remote`, `hybrid`, `onsite`), expectativa salarial (`min`, `max`, `currency`, `period`) y disponibilidad.
+- Consultas de búsqueda concretas (`search_queries`) que se enviarán a los portales (`computrabajo`, `indeed_cffi`, `linkedin_guest`), junto con `target_roles`, `required_keywords`, `preferred_keywords` y exclusiones inmediatas (`dealbreakers`).
+- Prioridades ponderadas en `lexical_scoring`:
+  - `keyword_weights`: mapa único de pesos (`[-20, +20]`, excluyendo `0`) compartido con `ats-scorer` y editable en vivo desde la pestaña **Palabras y Pesos** del Dashboard. Guía práctica: críticas `+5..+10`, importantes `+3..+4`, deseables `+1..+2`, penalizaciones moderadas `-1..-10` (restan puntos sin descartar; reserva `dealbreakers` para exclusión total). Los términos en `preferred_keywords` o `target_roles` que no figuren en `keyword_weights` heredan su peso por defecto sin duplicarse.
+  - `required_keywords_mode`: recomienda `"any"` para listados cortos de portales (o `"all"` si exige coincidencia estricta de todas las `required_keywords`).
+  - `enforce_locations`: `true` si desea filtrar por `locations` (aceptando siempre ofertas remotas vía `work_modes` / `remote_keywords`), o `false` si acepta cualquier zona.
+  - Umbral opcional `min_score`, `source_bonuses`, `max_active_days` y `max_freshness_score`.
+- Ubicaciones (`locations`), modalidades (`remote`, `hybrid`, `onsite`), expectativa salarial (`min`, `max`, `currency`, `period`) y disponibilidad.
 - Idioma del CV (`cv_settings.locale`), tema (`classic`, `sb2nov`, `moderncv`, `engineeringresumes`), `max_pages` y `evidence_tags` que correspondan a este perfil.
 - Respuestas base (`form_answers`: presentación, nota salarial, disponibilidad) libres de PII.
 
@@ -72,7 +77,9 @@ rm -f /tmp/jh_track.json
 ```
 
 ### Etapa 4 — Portales y configuración operativa (`data/config.yaml`)
-Según país e industria del usuario, activa solo los conectores que apliquen (`json_api`, `jobspy`, `apify`, `imap_eml`) respetando `hermes.models` sobre `opencode-go`:
+Según país e industria del usuario (sin asumir dominios regionales fijos), activa solo los conectores que apliquen respetando `hermes.models` sobre `opencode-go`:
+- **Motor híbrido principal:** `computrabajo` (`base_url` regional del usuario + `location_slug` opcional), `indeed_cffi` (`base_url` regional + `location` opcional, con `curl_cffi`), `linkedin_guest` (público guest sin login ni alertas IMAP) y `aeok` opcional (bolsas HTML tabulares con `url` y `encoding` configurables).
+- **Conectores complementarios:** `json_api`, `jobspy`, `apify`, `imap_eml`.
 ```bash
 .venv/bin/python -m app.hermes.cli profile-save-config \
   --input /tmp/jh_config.json \
@@ -82,7 +89,7 @@ rm -f /tmp/jh_config.json
 ```
 
 ### Etapa 5 — Verificación inicial
-Ejecuta una ingesta en modo prueba (`--dry-run`) sin escribir en la base y muestra al usuario un resumen claro de sus perfiles creados, conectores activos y el enlace al Dashboard Web local:
+Ejecuta una ingesta en modo prueba (`--dry-run`) sin escribir en la base y muestra al usuario un resumen claro de sus perfiles creados, conectores activos y el enlace al Dashboard Web local (donde podrá revisar el desglose léxico de cada oferta y ajustar pesos en la pestaña **Palabras y Pesos** o recalcular vía `recalculate-scores`):
 ```bash
 .venv/bin/python -m app.hermes.cli ingest --dry-run
 ```

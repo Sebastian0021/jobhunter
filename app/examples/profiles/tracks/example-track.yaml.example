@@ -9,6 +9,8 @@ track_id: "example-track"
 display_name: ""
 enabled: false
 
+# Consultas exactas que enviarán los conectores del motor híbrido (si queda vacío usa target_roles)
+search_queries: []
 target_roles: []
 required_keywords: []
 preferred_keywords: []
@@ -37,3 +39,23 @@ form_answers:
   introduction: ""
   salary_note: ""
   availability_note: ""
+
+# Sistema unificado de palabras clave ponderadas ($0 + guía para ats-scorer y editor en Dashboard)
+lexical_scoring:
+  # Mapa único de pesos en [-20, +20] (excluyendo 0).
+  # Sugerencia: críticas +5..+10, importantes +3..+4, deseables +1..+2, penalizaciones -1..-10.
+  keyword_weights: {}
+  default_preferred_weight: 3.0
+  default_role_weight: 5.0
+  remote_keywords:
+    - "remoto"
+    - "remote"
+    - "teletrabajo"
+    - "anywhere"
+    - "work from home"
+  source_bonuses: {}
+  min_score: 0.0
+  enforce_locations: false
+  required_keywords_mode: "any" # "any" (recomendado para listados cortos) | "all"
+  max_active_days: 14
+  max_freshness_score: 5.0

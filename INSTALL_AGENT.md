@@ -10,7 +10,7 @@
 4. **Cumplimiento ToS y runtime:**
    - Runtime IA unificado en **Hermes Agent** con proveedor `opencode-go` (`OPENCODE_GO_API_KEY`).
    - Prohibidas variantes `Fast` de modelos y prohibido invocar `agy` CLI.
-   - Prohibido scrapear o automatizar LinkedIn (solo lectura IMAP `.eml`).
+   - Para LinkedIn, usar únicamente el conector guest público `linkedin_guest` (lectura HTML pública sin login, cookies ni automatización de navegador; prohibido *auto-apply* o automatización autenticada) o, opcionalmente, alertas por correo `imap_eml`.
 5. **Bloqueo *fail-closed* de Telegram:** configura siempre `TELEGRAM_ALLOWED_USERS=${TELEGRAM_OWNER_USER_ID}` y `GATEWAY_ALLOW_ALL_USERS=false`.
 
 ---
@@ -165,10 +165,10 @@ Una vez que `check-setup` reporte `"next_step": "run_telegram_onboarding"` (o `"
 1. Abre conversación con el propietario en Telegram usando la skill **`job-hunter-profile-onboarding`**.
 2. Construye mediante entrevista guiada (en el idioma del usuario):
    - `data/profiles/master_facts.yaml` (hechos verificables `[EVIDENCE:...]`, cero PII).
-   - `1..N` perfiles dinámicos en `data/profiles/tracks/<slug>.yaml`.
-   - Conectores activos en `data/config.yaml` según país e industria del usuario.
+   - `1..N` perfiles dinámicos en `data/profiles/tracks/<slug>.yaml` (incluyendo `search_queries`, `dealbreakers` y `lexical_scoring.keyword_weights`).
+   - Conectores activos en `data/config.yaml` según país e industria del usuario (`computrabajo`, `indeed_cffi`, `linkedin_guest`, `aeok`, etc.).
 3. Confirma con una prueba en seco sin escribir en base:
    ```bash
    .venv/bin/python -m app.hermes.cli ingest --dry-run
    ```
-4. Entrega al usuario el resumen de sus perfiles creados y el enlace al Dashboard Web (`http://127.0.0.1:8000`).
+4. Entrega al usuario el resumen de sus perfiles creados y el enlace al Dashboard Web (`http://127.0.0.1:8000`), donde podrá ver el desglose léxico de cada oferta y ajustar pesos en vivo desde la pestaña **Palabras y Pesos** (o recalcular por CLI con `.venv/bin/python -m app.hermes.cli recalculate-scores`).

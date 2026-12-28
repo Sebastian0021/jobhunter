@@ -32,6 +32,58 @@ hermes:
     telegram_chat: "glm-5.3"
 
 ingestors:
+  # --- Motor híbrido principal (activar solo los portales que correspondan al país/industria) ---
+  - id: "computrabajo-regional"
+    type: "computrabajo"
+    enabled: false
+    params:
+      base_url: "" # ej. https://<pais>.computrabajo.com
+      search_terms: [] # vacío = hereda search_queries de los tracks activos
+      location_slug: "" # opcional: slug de ciudad o región
+      max_pages: 3
+      language: ""
+      min_delay: 1.0
+      max_delay: 3.0
+      timeout_seconds: 20.0
+
+  - id: "indeed-cffi-regional"
+    type: "indeed_cffi"
+    enabled: false
+    params:
+      base_url: "" # ej. https://<pais>.indeed.com
+      search_terms: [] # vacío = hereda search_queries de los tracks activos
+      location: ""
+      max_pages: 3
+      impersonate: "chrome"
+      language: ""
+      min_delay: 2.0
+      max_delay: 5.0
+      timeout_seconds: 20.0
+
+  - id: "linkedin-guest-public"
+    type: "linkedin_guest"
+    enabled: false
+    params:
+      # Solo lectura sobre endpoints guest públicos (sin login, cookies ni auto-apply)
+      queries: [] # vacío = hereda pares (search_queries, locations) de tracks activos
+      search_terms: []
+      location: ""
+      max_pages: 2
+      language: ""
+      min_delay: 2.0
+      max_delay: 5.0
+      timeout_seconds: 20.0
+
+  - id: "aeok-html-board"
+    type: "aeok"
+    enabled: false
+    params:
+      url: ""
+      encoding: "latin-1"
+      location_hints: []
+      timeout_seconds: 20.0
+
+  # --- Conectores complementarios ---
   - id: "public-json-api"
     type: "json_api"
     enabled: false

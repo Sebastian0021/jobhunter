@@ -1,8 +1,14 @@
 # job-hunter
 
-Plataforma personal *self-hosted* y *human-in-the-loop* para búsqueda de empleo multi-portal, filtrado inteligente (\$0 + IA), tailoring de CVs anti-alucinación con RenderCV v2 y seguimiento de postulaciones para **1 a N perfiles profesionales dinámicos**.
+Plataforma personal *self-hosted* y *human-in-the-loop* para búsqueda de empleo multi-portal con **motor híbrido en 2 etapas** (ingesta + ranking léxico ponderado \$0 con desglose transparente + enriquecimiento lazy de descripciones + evaluación IA prioritaria), tailoring de CVs anti-alucinación con RenderCV v2 y seguimiento de postulaciones para **1 a N perfiles profesionales dinámicos**.
 
 > **Cero hardcoding:** el sistema arranca completamente en blanco (`0` perfiles). Toda configuración de país, idioma, moneda, portales y perfiles vive en `data/` y `.env` (excluidos de Git), creada dinámicamente por el usuario (vía Telegram con Hermes o editando YAML desde `app/examples/`).
+
+## Motor de búsqueda híbrido y editor de Palabras y Pesos
+
+- **Conectores configurables:** `computrabajo` (`httpx` + `BeautifulSoup`), `indeed_cffi` (`curl_cffi` con suplantación TLS real), `linkedin_guest` (endpoint guest público de solo lectura, sin login, cookies ni *auto-apply*), `aeok` (bolsas HTML tabulares), además de `json_api`, `jobspy`, `apify` e `imap_eml`.
+- **Sistema unificado de pesos (`keyword_weights`):** un único mapa de pesos (`-20..+20`) compartido entre el motor léxico (\$0), el evaluador IA (`ats-scorer`) y el Dashboard Web, sin pisar jamás las evaluaciones IA ya calculadas.
+- **Dashboard Web con transparencia total:** muestra por cada oferta el desglose exacto de términos que sumaron o restaron puntaje e incluye la pestaña **Palabras y Pesos** (`GET/PUT /api/tracks/{track_id}/scoring`) para editar prioridades, penalizaciones, `dealbreakers` y `search_queries` y recalcular ofertas al instante.
 
 ## Instalación autónoma en 1 prompt (Hermes Agent)
 
@@ -52,6 +58,12 @@ Para ejecutar la ingesta en modo prueba sin escribir en la base de datos:
 
 ```bash
 uv run python -m app.hermes.cli ingest --dry-run
+```
+
+Para recalcular los puntajes léxicos (`lexical_score` y desglose) de ofertas ya guardadas sin tocar evaluaciones IA:
+
+```bash
+uv run python -m app.hermes.cli recalculate-scores
 ```
 
 ## Despliegue con Docker Compose, Observabilidad y Backups

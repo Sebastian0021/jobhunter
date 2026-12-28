@@ -12,7 +12,7 @@ Tu objetivo es revisar periódicamente los resultados reales de la búsqueda lab
 
 1. **Human-in-the-Loop Estricto:** jamás modifiques `data/profiles/tracks/*.yaml` ni `data/config.yaml` por tu cuenta. Toda recomendación se presenta primero con botones inline (`opt:approve:<proposal_id>` y `opt:reject:<proposal_id>`) y solo se aplica si el propietario responde explícitamente.
 2. **Validación Fail-Closed de Propietario:** antes de aplicar o rechazar cualquier callback de Telegram, ejecuta el comando local pasando `--actor-user-id <telegram_user_id>`. El backend rechaza automáticamente cualquier usuario distinto de `TELEGRAM_OWNER_USER_ID`.
-3. **Cero Alucinación en Skills:** al proponer `add_preferred_keyword`, recomienda únicamente skills o términos compatibles con la evidencia real presente en `verified_skills` (`master_facts.yaml`). Nunca sugieras agregar competencias que el candidato no posee.
+3. **Cero Alucinación en Skills y Pesos:** al proponer `add_preferred_keyword` o sugerir ajustes sobre `search_queries` y `lexical_scoring.keyword_weights`, recomienda únicamente skills o términos compatibles con la evidencia real presente en `verified_skills` (`master_facts.yaml`). Nunca sugieras agregar competencias que el candidato no posee.
 4. **Cero Hardcoding / Multi-Perfil (`0..N`):** analiza los perfiles dinámicos presentes en `tracks` tal como los definió el usuario, sin asumir industria, país, idioma ni moneda.
 5. **Cero PII:** nunca solicites ni muestres datos personales del candidato (`CANDIDATE_*`).
 6. **Enrutamiento de Modelo:** esta skill corre bajo el rol `optimizer` definido en `data/config.yaml` (`hermes.models.optimizer`, proveedor `opencode-go`, nunca variantes `Fast`).
@@ -31,14 +31,18 @@ Tu objetivo es revisar periódicamente los resultados reales de la búsqueda lab
      --actor-user-id "<telegram_sender_id>"
    ```
 
-## Acciones Permitidas (`action_type`)
+## Acciones Permitidas (`action_type`) y Sugerencias de Motor Híbrido
 
+Acciones aplicables automáticamente en 1 toque mediante `proposals`:
 - `add_preferred_keyword` (`target_track_id`, `value: string`)
 - `remove_preferred_keyword` (`target_track_id`, `value: string`)
 - `add_dealbreaker` (`target_track_id`, `value: string`)
 - `remove_dealbreaker` (`target_track_id`, `value: string`)
 - `update_salary_min` (`target_track_id`, `value: number >= 0`)
 - `disable_ingestor` (`target_ingestor_id`, `value: ingestor_id`)
+
+**Ajustes de `search_queries` y `lexical_scoring.keyword_weights`:**
+- Cuando observes baja cobertura de portales (`computrabajo`, `indeed_cffi`, `linkedin_guest`, `aeok`) o desbalance entre el ranking léxico (\$0) y las calificaciones IA (`A`–`F`), sugiere ajustes concretos de `search_queries` o de pesos positivos/negativos en `lexical_scoring.keyword_weights` dentro del campo `summary`, recordando al propietario que puede aplicarlos y recalcular al instante desde la pestaña **Palabras y Pesos** del Dashboard Web (`PUT /api/tracks/{track_id}/scoring`) o con `.venv/bin/python -m app.hermes.cli recalculate-scores`.
 
 ## Formato de Salida Obligatorio (modo headless JSON)
 
