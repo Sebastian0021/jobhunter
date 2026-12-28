@@ -16,18 +16,21 @@ Hermes clonará el proyecto, inicializará los entornos aislados, registrará la
 
 ```text
 .
-├── INSTALL_AGENT.md # Guía de instalación autónoma 1-prompt para Hermes Agent
+├── INSTALL_AGENT.md     # Guía de instalación autónoma 1-prompt para Hermes Agent
+├── Dockerfile           # Imagen multi-stage (React SPA + FastAPI + Typst offline no-root)
+├── docker-compose.yml   # Stack self-hosted: job-hunter + Uptime Kuma v2
+├── .dockerignore        # Exclusión estricta de data/, .env, caches y harness local
 ├── app/
-│   ├── shared/      # Contratos de datos, cargador de configuración y SQLite WAL
-│   ├── backend/     # Conectores pluggables, prefiltro $0, pipeline, router IA, CV y API
-│   ├── frontend/    # Dashboard web (Vite + React + TypeScript + Tailwind + shadcn/ui)
-│   ├── skills/      # 4 skills de producción de job-hunter para Hermes (opencode-go)
-│   ├── hermes/      # CLI unificada, guard Telegram, digest, Career Optimizer y manifiestos
-│   ├── examples/    # Plantillas genéricas vacías (config.yaml, master_facts, track)
-│   └── tests/       # Tests automatizados (unit, smoke, fixtures de prueba, canaries)
-├── scripts/         # init.sh, bootstrap-hermes.sh, check.sh, generate-openapi-types.sh, install-hooks.sh
-├── .env.example     # Plantilla de variables de entorno (incluye PII solo por CLI)
-└── pyproject.toml   # Entorno Python aislado (.venv/ vía uv)
+│   ├── shared/          # Contratos, cargador de configuración, SQLite WAL y backups online
+│   ├── backend/         # Conectores, prefiltro $0, pipeline, observabilidad, router IA, CV y API
+│   ├── frontend/        # Dashboard web (Vite + React + TypeScript + Tailwind + shadcn/ui)
+│   ├── skills/          # 4 skills de producción de job-hunter para Hermes (opencode-go)
+│   ├── hermes/          # CLI unificada, guard Telegram, digest, Career Optimizer y manifiestos
+│   ├── examples/        # Plantillas genéricas vacías (config.yaml, master_facts, track)
+│   └── tests/           # Tests automatizados (unit, smoke, fixtures de prueba, canaries)
+├── scripts/             # init.sh, bootstrap-hermes.sh, backup-db.sh, check.sh, hooks y OpenAPI
+├── .env.example         # Plantilla de variables de entorno (incluye PII solo por CLI)
+└── pyproject.toml       # Entorno Python aislado (.venv/ vía uv)
 ```
 
 ## Arranque manual rápido (entornos aislados)
@@ -50,3 +53,16 @@ Para ejecutar la ingesta en modo prueba sin escribir en la base de datos:
 ```bash
 uv run python -m app.hermes.cli ingest --dry-run
 ```
+
+## Despliegue con Docker Compose, Observabilidad y Backups
+
+Para correr el Dashboard Web + API junto con **Uptime Kuma v2** en un HomeLab 24/7:
+
+```bash
+docker compose up -d --build
+```
+
+- **Dashboard Web + API:** `http://127.0.0.1:8000` (monta `./data:/app/data` y `.env`).
+- **Uptime Kuma v2:** `http://127.0.0.1:3001` — configurá un monitor HTTP en `http://job-hunter:8000/health/scrapers?strict=true` (HTTP `200` sano / `503` si falla algún conector habilitado) y opcionalmente `http://job-hunter:8000/health`.
+- **Healthchecks.io (*dead-man's switch*):** definí `HEALTHCHECKS_PING_URL` en `.env` para recibir pings no bloqueantes (`/start`, éxito, `/fail`) en cada ingesta real (nunca en `--dry-run`, sin exponer la URL en logs).
+- **Backups online seguros de SQLite WAL:** usá `./scripts/backup-db.sh` (o `uv run python -m app.hermes.cli backup-db`, también incluido como cron diario `job-hunter-db-backup`). Emplea `sqlite3.Connection.backup()`, valida `PRAGMA integrity_check`, aplica permisos `0600` y rota copias antiguas en `data/backups/`.

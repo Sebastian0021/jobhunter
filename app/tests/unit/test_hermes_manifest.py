@@ -222,5 +222,23 @@ def test_install_agent_guide_covers_one_prompt_flow_and_safety_rules() -> None:
         "GATEWAY_ALLOW_ALL_USERS=false",
         "job-hunter-profile-onboarding",
         "opencode-go",
+        "docker compose up -d --build",
+        "http://job-hunter:8000/health/scrapers?strict=true",
+        "HEALTHCHECKS_PING_URL",
+        "./scripts/backup-db.sh",
+        "job-hunter-db-backup",
     ):
         assert required_snippet in text, f"INSTALL_AGENT.md missing {required_snippet!r}"
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for required_snippet in (
+        "docker compose up -d --build",
+        "Uptime Kuma",
+        "Healthchecks.io",
+        "./scripts/backup-db.sh",
+    ):
+        assert required_snippet in readme, f"README.md missing {required_snippet!r}"
+
+    bootstrap_text = (REPO_ROOT / "scripts" / "bootstrap-hermes.sh").read_text(encoding="utf-8")
+    assert "--docker" in bootstrap_text
+    assert "docker compose" in bootstrap_text

@@ -17,7 +17,7 @@
 
 ## Paso 1 — Verificar herramientas base y clonar el repositorio
 
-Verifica que existan `git`, `uv` y `pnpm` (y `hermes` si el host ya corre Hermes Agent):
+Verifica que existan `git`, `uv` y `pnpm` (y opcionalmente `docker` + `docker compose` para despliegue HomeLab 24/7, además de `hermes` si el host ya corre Hermes Agent):
 
 ```bash
 command -v git uv pnpm
@@ -67,7 +67,7 @@ Revisa `missing_required_env`:
 - `TELEGRAM_BOT_TOKEN`: token del bot creado en `@BotFather`.
 - `TELEGRAM_OWNER_USER_ID`: ID numérico de Telegram del propietario (nunca un `@username`).
 
-Pide al usuario **únicamente** los valores que falten en `missing_required_env` (y pregúntale si desea cargar ahora los campos opcionales de `missing_optional_pii_env` para el encabezado de sus PDFs).
+Pide al usuario **únicamente** los valores que falten en `missing_required_env` (y pregúntale si desea cargar ahora los campos opcionales de `missing_optional_pii_env` para el encabezado de sus PDFs o `HEALTHCHECKS_PING_URL` para monitoreo *dead-man's switch* de la ingesta).
 
 Guarda los valores entregados usando `env-set` (escribe atómicamente con permisos `0600` y lista blanca de claves) y borra inmediatamente el archivo temporal:
 
@@ -90,17 +90,22 @@ rm -f /tmp/jh_env.json
    - `TELEGRAM_ALLOWED_USERS` contenga exclusivamente el valor numérico de `TELEGRAM_OWNER_USER_ID`.
    - `GATEWAY_ALLOW_ALL_USERS=false`.
 
-2. Registra los 3 crons de **job-hunter** en Hermes respetando el enrutamiento de modelos de `data/config.yaml` (`hermes.models`: `extraction`, `scoring`, `tailoring`, `optimizer`, `telegram_chat` sobre `opencode-go`):
+2. Registra los 4 crons de **job-hunter** en Hermes respetando el enrutamiento de modelos de `data/config.yaml` (`hermes.models`: `extraction`, `scoring`, `tailoring`, `optimizer`, `telegram_chat` sobre `opencode-go`):
    ```bash
    ./scripts/bootstrap-hermes.sh --apply-crons
    ```
-   - `job-hunter-ingest`: modo `--no-agent` (0 tokens), ejecuta ingesta y prefiltro \$0.
+   - `job-hunter-ingest`: modo `--no-agent` (0 tokens), ejecuta ingesta y prefiltro \$0 (y envía pings `/start`, éxito o `/fail` a `HEALTHCHECKS_PING_URL` si está configurado).
    - `job-hunter-daily-digest`: ejecuta scoring pendiente (modelo `scoring`) y entrega digest diario por perfil en Telegram (modelo `telegram_chat`).
    - `job-hunter-career-optimizer`: análisis semanal con skill `job-hunter-career-optimizer` (modelo `optimizer`) y botones inline de aprobación validados contra `TELEGRAM_OWNER_USER_ID`.
+   - `job-hunter-db-backup`: modo `--no-agent` (0 tokens), ejecuta respaldo online seguro de SQLite WAL (`sqlite3.Connection.backup()` + `PRAGMA integrity_check` + rotación).
 
 ---
 
-## Paso 5 — Levantar el Dashboard Web + API y verificar salud
+## Paso 5 — Levantar el Dashboard Web + API y Observabilidad
+
+Elige el modo de despliegue según el entorno del usuario:
+
+### Opción A — Ejecución local aislada (`.venv/` + `uvicorn`)
 
 Arranca el servidor FastAPI (sirve tanto `/api/*` como la SPA compilada en `app/frontend/dist/`):
 
@@ -108,11 +113,31 @@ Arranca el servidor FastAPI (sirve tanto `/api/*` como la SPA compilada en `app/
 .venv/bin/uvicorn app.backend.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Verifica liveness y estado de conectores:
+### Opción B — Docker Compose + Uptime Kuma v2 (recomendado para HomeLab 24/7)
+
+Levanta el contenedor multi-stage de **job-hunter** (estáticos React + FastAPI + caché Typst offline pre-calentada + usuario no-root) junto con **Uptime Kuma v2** montando `./data` y `.env`:
+
+```bash
+docker compose up -d --build
+# (o bien: ./scripts/bootstrap-hermes.sh --docker)
+```
+
+- Dashboard Web + API: `http://127.0.0.1:8000`
+- Uptime Kuma v2: `http://127.0.0.1:3001`
+  - Agrega un monitor HTTP(s) apuntando a `http://job-hunter:8000/health/scrapers?strict=true` (retorna HTTP `200` cuando todos los conectores habilitados están sanos y HTTP `503` cuando alguno falla).
+  - Opcionalmente agrega un monitor de liveness en `http://job-hunter:8000/health`.
+
+Verifica liveness y estado de conectores en cualquiera de los dos modos:
 
 ```bash
 curl -fsS http://127.0.0.1:8000/health
 curl -fsS http://127.0.0.1:8000/health/scrapers
+```
+
+Para disparar un respaldo manual seguro de la base SQLite WAL en cualquier momento (nunca copies `.sqlite`/`-wal` crudos):
+
+```bash
+./scripts/backup-db.sh
 ```
 
 ---

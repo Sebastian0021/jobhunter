@@ -15,6 +15,7 @@ DASHBOARD_URL="${JOBHUNTER_DASHBOARD_URL:-http://localhost:8000}"
 SKILL_MODE="symlink"
 SKIP_FRONTEND_BUILD=0
 APPLY_CRONS=0
+USE_DOCKER=0
 ENV_FILE_ARGS=()
 
 if [[ -n "${JOBHUNTER_ENV_FILE:-}" ]]; then
@@ -35,6 +36,11 @@ while [[ $# -gt 0 ]]; do
       APPLY_CRONS=1
       shift
       ;;
+    --docker)
+      USE_DOCKER=1
+      SKIP_FRONTEND_BUILD=1
+      shift
+      ;;
     --dashboard-url)
       DASHBOARD_URL="$2"
       shift 2
@@ -44,7 +50,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     *)
-      echo "Uso: $0 [--copy-skills] [--skip-frontend-build] [--apply-crons] [--dashboard-url URL] [--hermes-home DIR]" >&2
+      echo "Uso: $0 [--copy-skills] [--skip-frontend-build] [--apply-crons] [--docker] [--dashboard-url URL] [--hermes-home DIR]" >&2
       exit 1
       ;;
   esac
@@ -100,7 +106,19 @@ for job in manifest["jobs"]:
   fi
 fi
 
-# 6. Reporte final de diagnóstico (sin exponer secretos ni PII)
+# 6. Despliegue opcional con Docker Compose (Dashboard/API + Uptime Kuma v2)
+if [[ "$USE_DOCKER" -eq 1 ]]; then
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    echo "[bootstrap-hermes] Validando docker-compose.yml y levantando stack Docker..."
+    docker compose config -q
+    docker compose up -d --build
+  else
+    echo "ERROR: --docker requiere Docker y el plugin 'docker compose' instalados." >&2
+    exit 1
+  fi
+fi
+
+# 7. Reporte final de diagnóstico (sin exponer secretos ni PII)
 echo "[bootstrap-hermes] Diagnóstico de configuración:"
 "$PYTHON_BIN" -m app.hermes.cli "${ENV_FILE_ARGS[@]}" check-setup \
   --hermes-home "$HERMES_HOME_DIR"
