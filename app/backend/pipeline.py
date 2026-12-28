@@ -13,9 +13,9 @@ from pathlib import Path
 
 from app.backend.ingestors import BaseIngestor, IngestorRegistry, default_registry
 from app.backend.observability.healthchecks import HealthchecksClient
-from app.backend.prefilter import evaluate_offer_for_track
+from app.backend.prefilter import PrefilterResult, evaluate_offer_for_track
 from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
-from app.shared.contracts import JobOffer, ScraperRunStatus, TrackProfile
+from app.shared.contracts import JobOffer, ScraperRunStatus, TrackProfile, WorkMode
 from app.shared.db import init_db, write_transaction
 
 
@@ -85,6 +85,142 @@ def sync_tracks_to_db(conn: sqlite3.Connection, tracks: dict[str, TrackProfile])
                 ),
             )
     return len(tracks)
+
+
+def _parse_optional_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    parsed = datetime.fromisoformat(normalized)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _upsert_job_match(
+    conn: sqlite3.Connection,
+    *,
+    job_id: int,
+    offer: JobOffer,
+    track: TrackProfile,
+    now_utc: datetime | None = None,
+) -> PrefilterResult:
+    """Evaluate and upsert lexical score/breakdown without overwriting LLM evaluation columns."""
+    result = evaluate_offer_for_track(offer, track, now_utc=now_utc)
+    conn.execute(
+        """
+        INSERT INTO job_matches (
+            job_id, track_id, prefilter_passed, lexical_score, lexical_breakdown_json,
+            ats_keywords_matched_json, ats_keywords_missing_json, rationale
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(job_id, track_id) DO UPDATE SET
+            prefilter_passed = excluded.prefilter_passed,
+            lexical_score = excluded.lexical_score,
+            lexical_breakdown_json = excluded.lexical_breakdown_json,
+            ats_keywords_matched_json = CASE
+                WHEN job_matches.scored_at IS NULL THEN excluded.ats_keywords_matched_json
+                ELSE job_matches.ats_keywords_matched_json
+            END,
+            ats_keywords_missing_json = CASE
+                WHEN job_matches.scored_at IS NULL THEN excluded.ats_keywords_missing_json
+                ELSE job_matches.ats_keywords_missing_json
+            END,
+            rationale = CASE
+                WHEN job_matches.scored_at IS NULL THEN excluded.rationale
+                ELSE job_matches.rationale
+            END;
+        """,
+        (
+            job_id,
+            track.track_id,
+            1 if result.passed else 0,
+            result.lexical_score,
+            result.breakdown.model_dump_json(),
+            json.dumps(result.matched_keywords, ensure_ascii=False),
+            json.dumps(result.missing_keywords, ensure_ascii=False),
+            result.reason,
+        ),
+    )
+    return result
+
+
+def recalculate_lexical_scores(
+    bundle: RuntimeBundle,
+    *,
+    track_id: str | None = None,
+    now_utc: datetime | None = None,
+) -> int:
+    """Re-evaluate existing job_matches lexical scores without touching LLM columns."""
+    if track_id is not None:
+        track = bundle.tracks.get(track_id)
+        if track is None:
+            msg = f"Unknown track_id {track_id!r}"
+            raise KeyError(msg)
+        target_tracks = [track]
+    else:
+        target_tracks = [t for t in bundle.tracks.values() if t.enabled]
+
+    if not target_tracks:
+        return 0
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    updated = 0
+    try:
+        sync_tracks_to_db(conn, bundle.tracks)
+        for track in target_tracks:
+            rows = conn.execute(
+                """
+                SELECT
+                    j.id AS job_id,
+                    j.source_id,
+                    j.external_id,
+                    j.dedup_hash,
+                    j.title,
+                    j.company,
+                    j.url,
+                    j.location,
+                    j.work_mode,
+                    j.salary_min,
+                    j.salary_max,
+                    j.currency,
+                    j.description_raw,
+                    j.published_at
+                FROM job_matches AS jm
+                JOIN jobs AS j ON j.id = jm.job_id
+                WHERE jm.track_id = ?;
+                """,
+                (track.track_id,),
+            ).fetchall()
+            if not rows:
+                continue
+            with write_transaction(conn):
+                for row in rows:
+                    work_mode_raw = row["work_mode"]
+                    offer = JobOffer(
+                        source_id=row["source_id"],
+                        external_id=row["external_id"],
+                        dedup_hash=row["dedup_hash"],
+                        title=row["title"],
+                        company=row["company"],
+                        url=row["url"],
+                        location=row["location"],
+                        work_mode=WorkMode(work_mode_raw) if work_mode_raw else None,
+                        salary_min=row["salary_min"],
+                        salary_max=row["salary_max"],
+                        currency=row["currency"],
+                        description_raw=row["description_raw"],
+                        published_at=_parse_optional_dt(row["published_at"]),
+                    )
+                    _upsert_job_match(
+                        conn,
+                        job_id=int(row["job_id"]),
+                        offer=offer,
+                        track=track,
+                        now_utc=now_utc,
+                    )
+                    updated += 1
+    finally:
+        conn.close()
+    return updated
 
 
 def _persist_ingestor_batch(
@@ -163,31 +299,14 @@ def _persist_ingestor_batch(
             for track in active_tracks:
                 if track.ingestors and ingestor_id not in track.ingestors:
                     continue
-                result = evaluate_offer_for_track(offer, track)
+                result = _upsert_job_match(
+                    conn,
+                    job_id=job_id,
+                    offer=offer,
+                    track=track,
+                )
                 if result.passed:
                     prefilter_passed += 1
-                conn.execute(
-                    """
-                    INSERT INTO job_matches (
-                        job_id, track_id, prefilter_passed,
-                        ats_keywords_matched_json, ats_keywords_missing_json, rationale
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(job_id, track_id) DO UPDATE SET
-                        prefilter_passed = excluded.prefilter_passed,
-                        ats_keywords_matched_json = excluded.ats_keywords_matched_json,
-                        ats_keywords_missing_json = excluded.ats_keywords_missing_json,
-                        rationale = excluded.rationale;
-                    """,
-                    (
-                        job_id,
-                        track.track_id,
-                        1 if result.passed else 0,
-                        json.dumps(result.matched_keywords, ensure_ascii=False),
-                        json.dumps(result.missing_keywords, ensure_ascii=False),
-                        result.reason,
-                    ),
-                )
 
         status = ScraperRunStatus.SUCCESS if offers else ScraperRunStatus.ZERO_RESULTS
         conn.execute(
@@ -288,6 +407,7 @@ def run_ingestion_pipeline(
             error_message: str | None = None
             # Network/ingestor I/O strictly OUTSIDE any SQLite transaction
             try:
+                ingestor.set_active_tracks(active_tracks)
                 offers = ingestor.fetch()
             except Exception as exc:  # noqa: BLE001
                 error_message = f"{type(exc).__name__}: {exc}"

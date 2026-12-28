@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from app.backend.ingestors import IngestorRegistry
+from app.backend.ingestors.enrichment import enrich_job_description_in_db
 from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
 from app.shared.contracts import (
     FORBIDDEN_FAST_MODEL_RE,
@@ -546,8 +548,18 @@ class HermesClient:
         )
 
 
+def _parse_optional_iso_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    parsed = datetime.fromisoformat(normalized)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def row_to_job_offer(row: Any) -> JobOffer:
     work_mode = WorkMode(row["work_mode"]) if row["work_mode"] else None
+    keys = set(row.keys()) if hasattr(row, "keys") else set()
+    published_at = _parse_optional_iso_dt(row["published_at"]) if "published_at" in keys else None
     return JobOffer(
         source_id=row["source_id"],
         external_id=row["external_id"],
@@ -561,6 +573,7 @@ def row_to_job_offer(row: Any) -> JobOffer:
         salary_max=row["salary_max"],
         currency=row["currency"],
         description_raw=row["description_raw"],
+        published_at=published_at,
     )
 
 
@@ -571,6 +584,8 @@ def score_pending_matches(
     limit: int = 50,
     respect_exclusion_windows: bool = True,
     now_utc: datetime | None = None,
+    enrich_descriptions: bool = True,
+    registry: IngestorRegistry | None = None,
 ) -> int:
     """Score pending prefiltered job_matches via Hermes strictly outside SQLite transactions."""
     active_client = client or HermesClient.from_bundle(bundle)
@@ -581,6 +596,7 @@ def score_pending_matches(
             SELECT
                 jm.id AS match_id,
                 jm.track_id,
+                j.id AS job_id,
                 j.source_id,
                 j.external_id,
                 j.dedup_hash,
@@ -592,11 +608,12 @@ def score_pending_matches(
                 j.salary_min,
                 j.salary_max,
                 j.currency,
-                j.description_raw
+                j.description_raw,
+                j.published_at
             FROM job_matches AS jm
             JOIN jobs AS j ON j.id = jm.job_id
             WHERE jm.prefilter_passed = 1 AND jm.scored_at IS NULL
-            ORDER BY jm.id ASC
+            ORDER BY COALESCE(jm.lexical_score, 0) DESC, j.published_at DESC, jm.id DESC
             LIMIT ?;
             """,
             (limit,),
@@ -609,8 +626,15 @@ def score_pending_matches(
                 continue
             offer = row_to_job_offer(row)
 
-            # Invariant: never hold an open SQLite transaction while Hermes executes
+            # Invariant: never hold an open SQLite transaction while fetching details or running LLM
             assert not conn.in_transaction
+            if enrich_descriptions:
+                offer = enrich_job_description_in_db(
+                    bundle,
+                    job_id=int(row["job_id"]),
+                    offer=offer,
+                    registry=registry,
+                )
             score_out = active_client.score_offer(
                 offer,
                 track,

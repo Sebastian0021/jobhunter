@@ -16,7 +16,7 @@ from app.backend.llm.hermes_client import (
     is_in_excluded_utc_window,
     score_pending_matches,
 )
-from app.backend.pipeline import run_ingestion_pipeline
+from app.backend.pipeline import recalculate_lexical_scores, run_ingestion_pipeline
 from app.hermes.digest import build_daily_digest, format_digest_telegram
 from app.hermes.guard import TelegramAuthError, assert_telegram_owner
 from app.hermes.manifest import (
@@ -306,6 +306,25 @@ def _cmd_backup_db(args: argparse.Namespace, env: EnvSettings) -> int:
     return 0
 
 
+def _cmd_recalculate_scores(args: argparse.Namespace, bundle: RuntimeBundle) -> int:
+    now_utc = _parse_now_utc(args.now_utc) if args.now_utc else None
+    updated = recalculate_lexical_scores(
+        bundle,
+        track_id=args.track_id,
+        now_utc=now_utc,
+    )
+    print(
+        json.dumps(
+            {
+                "updated_matches": updated,
+                "track_id": args.track_id,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.hermes.cli",
@@ -383,6 +402,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup.add_argument("--backup-dir", type=Path, default=None)
     p_backup.add_argument("--keep-last", type=int, default=14)
 
+    p_recalc = sub.add_parser(
+        "recalculate-scores",
+        help="Recalculate lexical scores for existing matches without touching LLM scores.",
+    )
+    p_recalc.add_argument("--track-id", type=str, default=None)
+    p_recalc.add_argument("--now-utc", type=str, default=None)
+
     return parser
 
 
@@ -417,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_check_setup(args, env, bundle)
         if args.command == "backup-db":
             return _cmd_backup_db(args, env)
+        if args.command == "recalculate-scores":
+            return _cmd_recalculate_scores(args, bundle)
         parser.error(f"Unknown command: {args.command}")
         return 2
     except TelegramAuthError as exc:

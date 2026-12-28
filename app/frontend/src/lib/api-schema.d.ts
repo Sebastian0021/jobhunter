@@ -404,6 +404,43 @@ export interface components {
             job: components["schemas"]["JobSummaryView"];
             match: components["schemas"]["TrackMatchView"] | null;
         };
+        /** LexicalMatchBreakdown */
+        LexicalMatchBreakdown: {
+            /**
+             * Freshness Bonus
+             * @default 0
+             */
+            freshness_bonus: number;
+            /**
+             * Location Bonus
+             * @default 0
+             */
+            location_bonus: number;
+            /** Matched Terms */
+            matched_terms?: components["schemas"]["LexicalTermHit"][];
+            /**
+             * Source Bonus
+             * @default 0
+             */
+            source_bonus: number;
+            /**
+             * Total Score
+             * @default 0
+             */
+            total_score: number;
+        };
+        /** LexicalTermHit */
+        LexicalTermHit: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "keyword" | "penalty" | "role" | "preferred";
+            /** Term */
+            term: string;
+            /** Weight */
+            weight: number;
+        };
         /** PrepareCvResponse */
         PrepareCvResponse: {
             application: components["schemas"]["ApplicationSummaryView"];
@@ -484,6 +521,9 @@ export interface components {
             ats_keywords_missing: string[];
             /** Job Id */
             job_id: number;
+            lexical_breakdown: components["schemas"]["LexicalMatchBreakdown"] | null;
+            /** Lexical Score */
+            lexical_score: number | null;
             /**
              * Prefilter Passed
              * @default false

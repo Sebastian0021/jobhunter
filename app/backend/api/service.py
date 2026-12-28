@@ -26,12 +26,15 @@ from app.backend.api.schemas import (
     TrackSummary,
 )
 from app.backend.cv_engine.rendercv_runner import prepare_tailored_cv_for_job
+from app.backend.ingestors import IngestorRegistry
+from app.backend.ingestors.enrichment import enrich_job_description_in_db
 from app.backend.llm.hermes_client import HermesClient, row_to_job_offer, score_pending_matches
 from app.backend.pipeline import sync_tracks_to_db
 from app.backend.prefilter import evaluate_offer_for_track
 from app.shared.config import PiiSettings, RuntimeBundle
 from app.shared.contracts import (
     ApplicationStatus,
+    LexicalMatchBreakdown,
     ScoreGrade,
     ScraperRunStatus,
     WorkMode,
@@ -76,6 +79,21 @@ def _parse_str_dict(raw: str | None) -> dict[str, str]:
     return {str(k): str(v) for k, v in loaded.items()}
 
 
+def _parse_lexical_breakdown(raw: str | None) -> LexicalMatchBreakdown | None:
+    if not raw:
+        return None
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(loaded, dict) or not loaded:
+        return None
+    try:
+        return LexicalMatchBreakdown.model_validate(loaded)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def resolve_safe_cv_pdf_path(raw_path: str | None, data_dir: Path) -> Path | None:
     """Resolve a stored CV PDF path only if it stays inside jobhunter_data_dir and exists."""
     if not raw_path or not raw_path.strip():
@@ -117,6 +135,8 @@ def _row_to_match_view(row: sqlite3.Row, *, prefix: str = "") -> TrackMatchView 
         job_id=int(row[f"{prefix}job_id"]),
         track_id=str(track_val),
         prefilter_passed=bool(row[f"{prefix}prefilter_passed"]),
+        lexical_score=row[f"{prefix}lexical_score"],
+        lexical_breakdown=_parse_lexical_breakdown(row[f"{prefix}lexical_breakdown_json"]),
         score_grade=ScoreGrade(grade_raw) if grade_raw else None,
         score_numeric=row[f"{prefix}score_numeric"],
         ats_keywords_matched=_parse_str_list(row[f"{prefix}ats_keywords_matched_json"]),
@@ -314,6 +334,8 @@ _MATCH_SELECT_COLUMNS = """
     jm.job_id AS m_job_id,
     jm.track_id AS m_track_id,
     jm.prefilter_passed AS m_prefilter_passed,
+    jm.lexical_score AS m_lexical_score,
+    jm.lexical_breakdown_json AS m_lexical_breakdown_json,
     jm.score_grade AS m_score_grade,
     jm.score_numeric AS m_score_numeric,
     jm.ats_keywords_matched_json AS m_ats_keywords_matched_json,
@@ -370,7 +392,8 @@ def list_jobs(
             params.append(application_status.value)
         order_by = (
             "ORDER BY (jm.score_numeric IS NULL) ASC, jm.score_numeric DESC, "
-            "j.ingested_at DESC, j.id DESC"
+            "(jm.lexical_score IS NULL) ASC, jm.lexical_score DESC, "
+            "j.published_at DESC, j.id DESC"
         )
         select_cols = f"{_JOB_SELECT_COLUMNS}, {_MATCH_SELECT_COLUMNS}, {_APP_SELECT_COLUMNS}"
     else:
@@ -544,6 +567,7 @@ def score_single_job_for_track(
     job_id: int,
     track_id: str,
     client: HermesClient | None = None,
+    registry: IngestorRegistry | None = None,
 ) -> TrackMatchView:
     """Score one job offer for a dynamic track strictly outside any SQLite transaction."""
     track = bundle.tracks.get(track_id)
@@ -557,7 +581,8 @@ def score_single_job_for_track(
         job_row = conn.execute(
             """
             SELECT source_id, external_id, dedup_hash, title, company, url,
-                   location, work_mode, salary_min, salary_max, currency, description_raw
+                   location, work_mode, salary_min, salary_max, currency,
+                   description_raw, published_at
             FROM jobs
             WHERE id = ?;
             """,
@@ -579,6 +604,12 @@ def score_single_job_for_track(
     finally:
         conn.close()
 
+    offer = enrich_job_description_in_db(
+        bundle,
+        job_id=job_id,
+        offer=offer,
+        registry=registry,
+    )
     active_client = client or HermesClient.from_bundle(bundle)
     score_out = active_client.score_offer(
         offer,
@@ -662,6 +693,7 @@ def prepare_cv_for_job_and_track(
     track_id: str,
     pii: PiiSettings | None = None,
     client: HermesClient | None = None,
+    registry: IngestorRegistry | None = None,
 ) -> PrepareCvResponse:
     """Run 1-click Hermes tailoring + fail-closed QA gate + offline RenderCV PDF generation."""
     if track_id not in bundle.tracks:
@@ -671,8 +703,27 @@ def prepare_cv_for_job_and_track(
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         sync_tracks_to_db(conn, bundle.tracks)
+        job_row = conn.execute(
+            """
+            SELECT source_id, external_id, dedup_hash, title, company, url,
+                   location, work_mode, salary_min, salary_max, currency,
+                   description_raw, published_at
+            FROM jobs
+            WHERE id = ?;
+            """,
+            (job_id,),
+        ).fetchone()
+        offer = row_to_job_offer(job_row) if job_row is not None else None
     finally:
         conn.close()
+
+    if offer is not None:
+        enrich_job_description_in_db(
+            bundle,
+            job_id=job_id,
+            offer=offer,
+            registry=registry,
+        )
 
     artifact = prepare_tailored_cv_for_job(
         bundle,

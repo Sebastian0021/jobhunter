@@ -10,6 +10,7 @@ from pydantic import ConfigDict, Field
 from app.shared.contracts import (
     ApplicationStatus,
     CvSettings,
+    LexicalMatchBreakdown,
     SalaryExpectation,
     ScoreGrade,
     ScraperRunStatus,
@@ -75,6 +76,8 @@ class TrackMatchView(ApiModel):
     job_id: int = Field(ge=1)
     track_id: TrackSlug
     prefilter_passed: bool = False
+    lexical_score: float | None = Field(default=None, ge=0, le=100)
+    lexical_breakdown: LexicalMatchBreakdown | None = None
     score_grade: ScoreGrade | None = None
     score_numeric: float | None = Field(default=None, ge=0, le=100)
     ats_keywords_matched: list[str] = Field(default_factory=list)

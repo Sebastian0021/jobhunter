@@ -52,6 +52,12 @@ def build_daily_digest(
                     item.match.score_grade.value if item.match and item.match.score_grade else None
                 ),
                 "score_numeric": item.match.score_numeric if item.match else None,
+                "lexical_score": item.match.lexical_score if item.match else None,
+                "top_lexical_terms": (
+                    [hit.term for hit in item.match.lexical_breakdown.matched_terms[:3]]
+                    if item.match and item.match.lexical_breakdown
+                    else []
+                ),
                 "application_status": (item.application.status.value if item.application else None),
             }
             for item in jobs_resp.items
@@ -126,7 +132,12 @@ def format_digest_telegram(digest: dict[str, Any]) -> str:
             continue
         for offer in top_offers:
             grade = offer["score_grade"] or "-"
-            score = f" ({offer['score_numeric']:.0f})" if offer["score_numeric"] is not None else ""
+            if offer["score_numeric"] is not None:
+                score = f" ({offer['score_numeric']:.0f})"
+            elif offer.get("lexical_score") is not None:
+                score = f" (léx {offer['lexical_score']:.0f})"
+            else:
+                score = ""
             lines.append(
                 f"  - [{grade}{score}] {offer['title']} — {offer['company']} ({offer['url']})"
             )
