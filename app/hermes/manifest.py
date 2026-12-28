@@ -1,0 +1,301 @@
+"""Hermes Agent skill sync, opencode-go cron manifests, Telegram gateway config, and setup check."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+from pathlib import Path
+from typing import Any, Literal
+
+from app.hermes.guard import NUMERIC_TELEGRAM_ID_RE
+from app.hermes.profiles import atomic_write_text
+from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle
+from app.shared.contracts import ModelTaskRole
+
+PRODUCTION_SKILLS: tuple[str, ...] = (
+    "profile-onboarding",
+    "ats-scorer",
+    "cv-tailor-rendercv",
+    "career-optimizer",
+)
+SKILL_PREFIX = "job-hunter-"
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SKILLS_SRC = DEFAULT_REPO_ROOT / "app" / "skills"
+
+
+def sync_skills_to_hermes_home(
+    skills_src: Path,
+    hermes_home: Path,
+    *,
+    mode: Literal["symlink", "copy"] = "symlink",
+) -> list[Path]:
+    """Idempotently register all job-hunter production skills in <hermes_home>/skills/."""
+    target_root = hermes_home / "skills"
+    target_root.mkdir(parents=True, exist_ok=True)
+    installed: list[Path] = []
+
+    for slug in PRODUCTION_SKILLS:
+        source_dir = (skills_src / slug).resolve()
+        if not (source_dir / "SKILL.md").is_file():
+            msg = f"Production skill missing SKILL.md: {source_dir}"
+            raise FileNotFoundError(msg)
+
+        dest = target_root / f"{SKILL_PREFIX}{slug}"
+        if mode == "symlink":
+            if dest.is_symlink() or dest.is_file():
+                dest.unlink()
+            elif dest.is_dir():
+                shutil.rmtree(dest)
+            os.symlink(source_dir, dest)
+        else:
+            if dest.is_symlink():
+                dest.unlink()
+            shutil.copytree(source_dir, dest, dirs_exist_ok=True)
+        installed.append(dest)
+
+    return installed
+
+
+def build_cron_manifest(
+    bundle: RuntimeBundle,
+    *,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    dashboard_url: str = "http://localhost:8000",
+    ingest_schedule: str = "0 */4 * * *",
+    digest_schedule: str = "0 8 * * *",
+    optimizer_schedule: str = "0 10 * * 0",
+) -> dict[str, Any]:
+    """Generate dynamic Hermes cron recipes reading model routing from data/config.yaml."""
+    resolved_root = repo_root.resolve()
+    python_bin = str(resolved_root / ".venv" / "bin" / "python")
+    provider = bundle.config.hermes.model_provider
+    models = bundle.config.hermes.models
+
+    model_routing = {
+        role.value: {"provider": provider, "model": models.for_role(role)} for role in ModelTaskRole
+    }
+
+    ingest_cmd = [
+        python_bin,
+        "-m",
+        "app.hermes.cli",
+        "ingest",
+        "--respect-quiet-hours",
+    ]
+    digest_cmd = [
+        python_bin,
+        "-m",
+        "app.hermes.cli",
+        "digest",
+        "--dashboard-url",
+        dashboard_url,
+        "--format",
+        "telegram",
+        "--respect-quiet-hours",
+    ]
+    optimizer_cmd = [
+        python_bin,
+        "-m",
+        "app.hermes.cli",
+        "optimizer-run",
+        "--respect-quiet-hours",
+    ]
+
+    ingest_shell = shlex.join(ingest_cmd)
+    digest_prompt = (
+        f"Run `{shlex.join(digest_cmd)}` inside `{resolved_root}` and deliver the resulting "
+        "PII-free daily job digest to the Telegram owner."
+    )
+    optimizer_prompt = (
+        f"Run `{shlex.join(optimizer_cmd)}` inside `{resolved_root}` using the "
+        "`job-hunter-career-optimizer` skill, present the summary to the Telegram owner, "
+        "and attach inline approve/reject buttons for every proposal."
+    )
+
+    jobs = [
+        {
+            "id": "job-hunter-ingest",
+            "description": (
+                "Zero-token scheduled ingestion and $0 prefiltering across enabled portals."
+            ),
+            "mode": "no-agent",
+            "token_cost": 0,
+            "schedule": ingest_schedule,
+            "deliver": "telegram-on-error",
+            "command": ingest_cmd,
+            "hermes_cli_command": (
+                f"hermes cron add job-hunter-ingest --no-agent "
+                f"--schedule {shlex.quote(ingest_schedule)} "
+                f"--command {shlex.quote(ingest_shell)}"
+            ),
+        },
+        {
+            "id": "job-hunter-daily-digest",
+            "description": (
+                "Score pending matches (scoring model) and deliver multi-profile digest."
+            ),
+            "mode": "agent",
+            "provider": provider,
+            "model": models.scoring,
+            "telegram_model": models.telegram_chat,
+            "schedule": digest_schedule,
+            "deliver": "telegram",
+            "command": digest_cmd,
+            "hermes_cli_command": (
+                f"hermes cron add job-hunter-daily-digest "
+                f"--schedule {shlex.quote(digest_schedule)} "
+                f"--provider {shlex.quote(provider)} "
+                f"--model {shlex.quote(models.telegram_chat)} "
+                f"--deliver telegram "
+                f"--prompt {shlex.quote(digest_prompt)}"
+            ),
+        },
+        {
+            "id": "job-hunter-career-optimizer",
+            "description": "Weekly Career Optimizer report with owner-verified inline buttons.",
+            "mode": "agent",
+            "provider": provider,
+            "model": models.optimizer,
+            "skill": f"{SKILL_PREFIX}career-optimizer",
+            "schedule": optimizer_schedule,
+            "deliver": "telegram",
+            "command": optimizer_cmd,
+            "hermes_cli_command": (
+                f"hermes cron add job-hunter-career-optimizer "
+                f"--schedule {shlex.quote(optimizer_schedule)} "
+                f"--provider {shlex.quote(provider)} "
+                f"--model {shlex.quote(models.optimizer)} "
+                f"--skill {shlex.quote(f'{SKILL_PREFIX}career-optimizer')} "
+                f"--deliver telegram "
+                f"--prompt {shlex.quote(optimizer_prompt)}"
+            ),
+        },
+    ]
+
+    return {
+        "schema_version": 1,
+        "repo_root": str(resolved_root),
+        "model_provider": provider,
+        "model_routing": model_routing,
+        "excluded_utc_windows": [
+            w.model_dump(mode="json") for w in bundle.config.scheduler.excluded_utc_windows
+        ],
+        "jobs": jobs,
+    }
+
+
+def build_telegram_gateway_config(bundle: RuntimeBundle) -> dict[str, Any]:
+    """Return a secret-free, owner-locked Telegram gateway configuration blueprint for Hermes."""
+    owner_raw = bundle.env.telegram_owner_user_id.strip()
+    owner_valid = bool(owner_raw and NUMERIC_TELEGRAM_ID_RE.match(owner_raw))
+    return {
+        "schema_version": 1,
+        "provider": bundle.config.hermes.model_provider,
+        "default_model": bundle.config.hermes.models.telegram_chat,
+        "owner_configured": owner_valid,
+        "env_contract": {
+            "OPENCODE_GO_API_KEY": "${OPENCODE_GO_API_KEY}",
+            "TELEGRAM_BOT_TOKEN": "${TELEGRAM_BOT_TOKEN}",
+            "TELEGRAM_ALLOWED_USERS": "${TELEGRAM_OWNER_USER_ID}",
+            "GATEWAY_ALLOW_ALL_USERS": "false",
+        },
+        "skills_registered": [f"{SKILL_PREFIX}{slug}" for slug in PRODUCTION_SKILLS],
+    }
+
+
+def inspect_setup_status(
+    env: EnvSettings,
+    pii: PiiSettings,
+    bundle: RuntimeBundle,
+    *,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    hermes_home: Path | None = None,
+) -> dict[str, Any]:
+    """Inspect installation readiness without ever printing secret or PII values."""
+    missing_required: list[str] = []
+    if env.llm_provider != "mock" and not env.opencode_go_api_key.strip():
+        missing_required.append("OPENCODE_GO_API_KEY")
+    if not env.telegram_bot_token.strip():
+        missing_required.append("TELEGRAM_BOT_TOKEN")
+    owner_id = env.telegram_owner_user_id.strip()
+    if not owner_id or not NUMERIC_TELEGRAM_ID_RE.match(owner_id):
+        missing_required.append("TELEGRAM_OWNER_USER_ID")
+
+    missing_pii: list[str] = []
+    for env_key, value in (
+        ("CANDIDATE_FULL_NAME", pii.candidate_full_name),
+        ("CANDIDATE_EMAIL", pii.candidate_email),
+        ("CANDIDATE_PHONE", pii.candidate_phone),
+        ("CANDIDATE_LOCATION", pii.candidate_location),
+    ):
+        if not value.strip():
+            missing_pii.append(env_key)
+
+    resolved_hermes = hermes_home or (Path.home() / ".hermes")
+    skills_dir = resolved_hermes / "skills"
+    installed_skills = [
+        f"{SKILL_PREFIX}{slug}"
+        for slug in PRODUCTION_SKILLS
+        if (skills_dir / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
+    ]
+    missing_skills = [
+        f"{SKILL_PREFIX}{slug}"
+        for slug in PRODUCTION_SKILLS
+        if f"{SKILL_PREFIX}{slug}" not in installed_skills
+    ]
+
+    frontend_dist_built = (repo_root / "app" / "frontend" / "dist" / "index.html").is_file()
+    config_exists = env.jobhunter_config_path.is_file()
+    facts_exists = Path(bundle.config.app.master_facts_path).is_file()
+    tracks_count = len(bundle.tracks)
+    active_tracks_count = sum(1 for t in bundle.tracks.values() if t.enabled)
+
+    if missing_required:
+        next_step = "configure_missing_env"
+    elif missing_skills:
+        next_step = "sync_hermes_skills"
+    elif not frontend_dist_built:
+        next_step = "build_frontend"
+    elif active_tracks_count == 0 or not facts_exists:
+        next_step = "run_telegram_onboarding"
+    else:
+        next_step = "ready"
+
+    return {
+        "missing_required_env": missing_required,
+        "missing_optional_pii_env": missing_pii,
+        "config_exists": config_exists,
+        "master_facts_exists": facts_exists,
+        "tracks_count": tracks_count,
+        "active_tracks_count": active_tracks_count,
+        "frontend_dist_built": frontend_dist_built,
+        "skills_installed": installed_skills,
+        "skills_missing": missing_skills,
+        "next_step": next_step,
+    }
+
+
+def write_manifest_files(
+    bundle: RuntimeBundle,
+    *,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    dashboard_url: str = "http://localhost:8000",
+) -> tuple[Path, Path]:
+    """Write cron-manifest.json and telegram-gateway.json into <data_dir>/hermes/."""
+    import json
+
+    out_dir = bundle.env.jobhunter_data_dir / "hermes"
+    cron_path = out_dir / "cron-manifest.json"
+    gw_path = out_dir / "telegram-gateway.json"
+
+    cron_manifest = build_cron_manifest(
+        bundle,
+        repo_root=repo_root,
+        dashboard_url=dashboard_url,
+    )
+    gw_config = build_telegram_gateway_config(bundle)
+
+    atomic_write_text(cron_path, json.dumps(cron_manifest, ensure_ascii=False, indent=2) + "\n")
+    atomic_write_text(gw_path, json.dumps(gw_config, ensure_ascii=False, indent=2) + "\n")
+    return cron_path, gw_path

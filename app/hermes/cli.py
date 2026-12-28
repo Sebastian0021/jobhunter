@@ -19,6 +19,15 @@ from app.backend.llm.hermes_client import (
 from app.backend.pipeline import run_ingestion_pipeline
 from app.hermes.digest import build_daily_digest, format_digest_telegram
 from app.hermes.guard import TelegramAuthError, assert_telegram_owner
+from app.hermes.manifest import (
+    DEFAULT_REPO_ROOT,
+    DEFAULT_SKILLS_SRC,
+    build_cron_manifest,
+    build_telegram_gateway_config,
+    inspect_setup_status,
+    sync_skills_to_hermes_home,
+    write_manifest_files,
+)
 from app.hermes.optimizer import generate_optimization_proposals, resolve_proposal_decision
 from app.hermes.profiles import (
     PiiViolationError,
@@ -27,7 +36,7 @@ from app.hermes.profiles import (
     save_track_profile_yaml,
     update_env_vars,
 )
-from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
+from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle, load_runtime_bundle
 
 
 def _parse_now_utc(raw: str | None) -> datetime:
@@ -219,6 +228,68 @@ def _cmd_env_set(args: argparse.Namespace, env: EnvSettings) -> int:
     return 0
 
 
+def _cmd_sync_skills(args: argparse.Namespace) -> int:
+    hermes_home = args.hermes_home or (Path.home() / ".hermes")
+    installed = sync_skills_to_hermes_home(DEFAULT_SKILLS_SRC, hermes_home, mode=args.mode)
+    print(
+        json.dumps(
+            {
+                "hermes_home": str(hermes_home),
+                "mode": args.mode,
+                "installed": [str(p) for p in installed],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _cmd_render_crons(args: argparse.Namespace, bundle: RuntimeBundle) -> int:
+    if args.write_to_data:
+        cron_path, gw_path = write_manifest_files(
+            bundle,
+            repo_root=DEFAULT_REPO_ROOT,
+            dashboard_url=args.dashboard_url,
+        )
+        print(
+            json.dumps(
+                {
+                    "cron_manifest_path": str(cron_path),
+                    "telegram_gateway_path": str(gw_path),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    manifest = build_cron_manifest(
+        bundle,
+        repo_root=DEFAULT_REPO_ROOT,
+        dashboard_url=args.dashboard_url,
+    )
+    print(json.dumps(manifest, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_gateway_config(bundle: RuntimeBundle) -> int:
+    print(json.dumps(build_telegram_gateway_config(bundle), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_check_setup(args: argparse.Namespace, env: EnvSettings, bundle: RuntimeBundle) -> int:
+    pii = PiiSettings(_env_file=args.env_file) if args.env_file is not None else PiiSettings()
+    status = inspect_setup_status(
+        env,
+        pii,
+        bundle,
+        repo_root=DEFAULT_REPO_ROOT,
+        hermes_home=args.hermes_home,
+    )
+    print(json.dumps(status, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.hermes.cli",
@@ -270,6 +341,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_env.add_argument("--actor-user-id", default=None)
     p_env.add_argument("--require-owner", action="store_true")
 
+    p_sync = sub.add_parser("sync-skills", help="Install/link production skills into HERMES_HOME.")
+    p_sync.add_argument("--hermes-home", type=Path, default=None)
+    p_sync.add_argument("--mode", choices=("symlink", "copy"), default="symlink")
+
+    p_crons = sub.add_parser("render-crons", help="Render opencode-go cron manifest from config.")
+    p_crons.add_argument("--dashboard-url", type=str, default="http://localhost:8000")
+    p_crons.add_argument("--write-to-data", action="store_true")
+
+    sub.add_parser("gateway-config", help="Print secret-free Telegram gateway config blueprint.")
+
+    p_check = sub.add_parser(
+        "check-setup", help="Inspect setup readiness without printing secrets."
+    )
+    p_check.add_argument("--hermes-home", type=Path, default=None)
+
     return parser
 
 
@@ -294,6 +380,14 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_profile_save_config(args, env)
         if args.command == "env-set":
             return _cmd_env_set(args, env)
+        if args.command == "sync-skills":
+            return _cmd_sync_skills(args)
+        if args.command == "render-crons":
+            return _cmd_render_crons(args, bundle)
+        if args.command == "gateway-config":
+            return _cmd_gateway_config(bundle)
+        if args.command == "check-setup":
+            return _cmd_check_setup(args, env, bundle)
         parser.error(f"Unknown command: {args.command}")
         return 2
     except TelegramAuthError as exc:
