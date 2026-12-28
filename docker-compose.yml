@@ -1,0 +1,55 @@
+# ==============================================================================
+# job-hunter — Stack self-hosted (Dashboard/API + Uptime Kuma v2)
+#
+# Monitores recomendados en Uptime Kuma (http://127.0.0.1:3001):
+#   1. Liveness API:     http://job-hunter:8000/health
+#   2. Salud conectores: http://job-hunter:8000/health/scrapers?strict=true
+#      (retorna HTTP 200 cuando todos los conectores activos están sanos y
+#       HTTP 503 si algún conector habilitado falló en su última corrida)
+# ==============================================================================
+
+services:
+  job-hunter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: job-hunter
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      JOBHUNTER_DATA_DIR: /app/data
+      JOBHUNTER_CONFIG_PATH: /app/data/config.yaml
+      JOBHUNTER_DB_PATH: /app/data/jobs.sqlite
+    ports:
+      - "${JOBHUNTER_BIND_HOST:-127.0.0.1}:${JOBHUNTER_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    container_name: job-hunter-uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "${UPTIME_KUMA_BIND_HOST:-127.0.0.1}:${UPTIME_KUMA_PORT:-3001}:3001"
+    volumes:
+      - uptime-kuma-data:/app/data
+    depends_on:
+      job-hunter:
+        condition: service_healthy
+
+volumes:
+  uptime-kuma-data:

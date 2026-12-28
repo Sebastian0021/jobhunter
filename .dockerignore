@@ -1,0 +1,38 @@
+# Git & worktrees
+.git
+.gitignore
+.worktrees/
+
+# USER_PATHS & secrets (never baked into Docker images)
+.env
+.env.*
+!.env.example
+data/
+private/
+secrets/
+
+# Local virtualenvs, caches & build artifacts
+.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+app/frontend/node_modules/
+app/frontend/dist/
+app/tests/
+
+# Local AI dev harness (never shipped in product container)
+AGENTS.md
+CLAUDE.md
+PLAYBOOK.md
+progress.md
+opencode.jsonc
+skills-lock.json
+.agents/
+docs/
+plans/
+
+# OS junk
+.DS_Store
+Thumbs.db
