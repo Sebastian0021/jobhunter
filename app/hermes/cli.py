@@ -25,6 +25,7 @@ from app.hermes.manifest import (
     build_cron_manifest,
     build_telegram_gateway_config,
     inspect_setup_status,
+    sync_scripts_to_hermes_home,
     sync_skills_to_hermes_home,
     write_manifest_files,
 )
@@ -232,12 +233,14 @@ def _cmd_env_set(args: argparse.Namespace, env: EnvSettings) -> int:
 def _cmd_sync_skills(args: argparse.Namespace) -> int:
     hermes_home = args.hermes_home or (Path.home() / ".hermes")
     installed = sync_skills_to_hermes_home(DEFAULT_SKILLS_SRC, hermes_home, mode=args.mode)
+    installed_scripts = sync_scripts_to_hermes_home(hermes_home, repo_root=DEFAULT_REPO_ROOT)
     print(
         json.dumps(
             {
                 "hermes_home": str(hermes_home),
                 "mode": args.mode,
                 "installed": [str(p) for p in installed],
+                "installed_scripts": [str(p) for p in installed_scripts],
             },
             ensure_ascii=False,
             indent=2,

@@ -17,7 +17,7 @@
 
 ## Paso 1 — Verificar herramientas base y clonar el repositorio
 
-Verifica que existan `git`, `uv` y `pnpm` (y opcionalmente `docker` + `docker compose` para despliegue HomeLab 24/7, además de `hermes` si el host ya corre Hermes Agent):
+Verifica que existan `git`, `uv` y `pnpm` (y opcionalmente `docker` + `docker compose` para Uptime Kuma v2 / contenedores). Si usás **OpenCode Go (`opencode-go`)**, asegurate de correr **Hermes Agent >= v0.21.6** (requerido para el header `x-opencode-session`).
 
 ```bash
 command -v git uv pnpm
@@ -45,7 +45,7 @@ Qué hace esto automáticamente:
 - Crea `.venv/` con `uv` e instala dependencias Python (incluyendo `rendercv[full]` y caché Typst 100% offline en `.venv/share/typst-cache/`).
 - Instala `app/frontend/node_modules/` con `pnpm` y compila el Dashboard Web en `app/frontend/dist/`.
 - Crea `.env` desde `.env.example` y `data/config.yaml` desde `app/examples/config.yaml.example` (solo si no existían).
-- Registra las 4 skills de producción en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*`:
+- Registra las 4 skills de producción en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*` y los 2 scripts *zero-token* en `${HERMES_HOME:-$HOME/.hermes}/scripts/job-hunter-{ingest,db-backup}.sh`:
   - `job-hunter-profile-onboarding`
   - `job-hunter-ats-scorer`
   - `job-hunter-cv-tailor-rendercv`
@@ -90,14 +90,16 @@ rm -f /tmp/jh_env.json
    - `TELEGRAM_ALLOWED_USERS` contenga exclusivamente el valor numérico de `TELEGRAM_OWNER_USER_ID`.
    - `GATEWAY_ALLOW_ALL_USERS=false`.
 
-2. Registra los 4 crons de **job-hunter** en Hermes respetando el enrutamiento de modelos de `data/config.yaml` (`hermes.models`: `extraction`, `scoring`, `tailoring`, `optimizer`, `telegram_chat` sobre `opencode-go`):
-   ```bash
-   ./scripts/bootstrap-hermes.sh --apply-crons
-   ```
-   - `job-hunter-ingest`: modo `--no-agent` (0 tokens), ejecuta ingesta y prefiltro \$0 (y envía pings `/start`, éxito o `/fail` a `HEALTHCHECKS_PING_URL` si está configurado).
+2. Registra los 4 crons definidos en `data/hermes/cron-manifest.json` respetando el enrutamiento de modelos de `data/config.yaml` (`hermes.models`: `extraction`, `scoring`, `tailoring`, `optimizer`, `telegram_chat` sobre `opencode-go`).
+   - **Forma recomendada para Hermes Agent:** lee `data/hermes/cron-manifest.json` y crea cada job usando tu herramienta nativa `schedule_cronjob` (garantiza compatibilidad exacta con tu versión de Hermes), pasando `no_agent: true` + `script` (`job-hunter-ingest.sh` / `job-hunter-db-backup.sh` en `~/.hermes/scripts/`) para los jobs de 0 tokens, y `provider`, `model`, `skills`, `deliver`, `prompt` para los jobs de agente.
+   - **Alternativa CLI:**
+     ```bash
+     ./scripts/bootstrap-hermes.sh --apply-crons
+     ```
+   - `job-hunter-ingest`: modo `--no-agent` (0 tokens) vía `~/.hermes/scripts/job-hunter-ingest.sh`, ejecuta ingesta y prefiltro \$0 (y envía pings `/start`, éxito o `/fail` a `HEALTHCHECKS_PING_URL` si está configurado).
    - `job-hunter-daily-digest`: ejecuta scoring pendiente (modelo `scoring`) y entrega digest diario por perfil en Telegram (modelo `telegram_chat`).
    - `job-hunter-career-optimizer`: análisis semanal con skill `job-hunter-career-optimizer` (modelo `optimizer`) y botones inline de aprobación validados contra `TELEGRAM_OWNER_USER_ID`.
-   - `job-hunter-db-backup`: modo `--no-agent` (0 tokens), ejecuta respaldo online seguro de SQLite WAL (`sqlite3.Connection.backup()` + `PRAGMA integrity_check` + rotación).
+   - `job-hunter-db-backup`: modo `--no-agent` (0 tokens) vía `~/.hermes/scripts/job-hunter-db-backup.sh`, ejecuta respaldo online seguro de SQLite WAL (`sqlite3.Connection.backup()` + `PRAGMA integrity_check` + rotación).
 
 ---
 
@@ -105,15 +107,15 @@ rm -f /tmp/jh_env.json
 
 Elige el modo de despliegue según el entorno del usuario:
 
-### Opción A — Ejecución local aislada (`.venv/` + `uvicorn`)
+### Opción A — Ejecución local aislada (`.venv/` + `uvicorn`) — *Recomendada cuando Hermes corre en el mismo host*
 
-Arranca el servidor FastAPI (sirve tanto `/api/*` como la SPA compilada en `app/frontend/dist/`):
+Arranca el servidor FastAPI (sirve tanto `/api/*` como la SPA compilada en `app/frontend/dist/`, y puede invocar directamente al binario `hermes` del host cuando el usuario hace clic en *Score* o *Preparar CV* en el navegador):
 
 ```bash
 .venv/bin/uvicorn app.backend.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-### Opción B — Docker Compose + Uptime Kuma v2 (recomendado para HomeLab 24/7)
+### Opción B — Docker Compose + Uptime Kuma v2
 
 Levanta el contenedor multi-stage de **job-hunter** (estáticos React + FastAPI + caché Typst offline pre-calentada + usuario no-root) junto con **Uptime Kuma v2** montando `./data` y `.env`:
 
@@ -121,6 +123,8 @@ Levanta el contenedor multi-stage de **job-hunter** (estáticos React + FastAPI 
 docker compose up -d --build
 # (o bien: ./scripts/bootstrap-hermes.sh --docker)
 ```
+
+> **Nota sobre botones IA en Docker:** el contenedor `job-hunter` no incluye el binario `hermes` instalado adentro. En modo Docker funcionan el Dashboard, la exploración, el Kanban, la descarga de PDFs ya generados, los crons del host (que comparten `./data`), los backups y Uptime Kuma; si querés disparar *Score* o *Preparar CV* en 1 clic desde el navegador con `LLM_PROVIDER=hermes`, usá la **Opción A** (local en el mismo host que Hermes).
 
 - Dashboard Web + API: `http://127.0.0.1:8000`
 - Uptime Kuma v2: `http://127.0.0.1:3001`

@@ -19,9 +19,49 @@ PRODUCTION_SKILLS: tuple[str, ...] = (
     "cv-tailor-rendercv",
     "career-optimizer",
 )
+CRON_SCRIPT_NAMES: tuple[str, ...] = (
+    "job-hunter-ingest.sh",
+    "job-hunter-db-backup.sh",
+)
 SKILL_PREFIX = "job-hunter-"
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SKILLS_SRC = DEFAULT_REPO_ROOT / "app" / "skills"
+
+
+def sync_scripts_to_hermes_home(
+    hermes_home: Path,
+    *,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+) -> list[Path]:
+    """Idempotently install zero-token wrapper scripts into <hermes_home>/scripts/."""
+    resolved_root = repo_root.resolve()
+    python_bin = resolved_root / ".venv" / "bin" / "python"
+    scripts_dir = hermes_home / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+
+    definitions: tuple[tuple[str, list[str]], ...] = (
+        (
+            "job-hunter-ingest.sh",
+            [str(python_bin), "-m", "app.hermes.cli", "ingest", "--respect-quiet-hours"],
+        ),
+        (
+            "job-hunter-db-backup.sh",
+            [str(python_bin), "-m", "app.hermes.cli", "backup-db"],
+        ),
+    )
+
+    installed: list[Path] = []
+    for filename, cmd in definitions:
+        script_path = scripts_dir / filename
+        body = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"cd {shlex.quote(str(resolved_root))}\n"
+            f'exec {shlex.join(cmd)} "$@"\n'
+        )
+        atomic_write_text(script_path, body, mode=0o755)
+        installed.append(script_path)
+    return installed
 
 
 def sync_skills_to_hermes_home(
@@ -109,8 +149,8 @@ def build_cron_manifest(
         "backup-db",
     ]
 
-    ingest_shell = shlex.join(ingest_cmd)
-    backup_shell = shlex.join(backup_cmd)
+    ingest_script = "job-hunter-ingest.sh"
+    backup_script = "job-hunter-db-backup.sh"
     digest_prompt = (
         f"Run `{shlex.join(digest_cmd)}` inside `{resolved_root}` and deliver the resulting "
         "PII-free daily job digest to the Telegram owner."
@@ -124,34 +164,44 @@ def build_cron_manifest(
     jobs = [
         {
             "id": "job-hunter-ingest",
+            "name": "job-hunter-ingest",
             "description": (
                 "Zero-token scheduled ingestion and $0 prefiltering across enabled portals."
             ),
             "mode": "no-agent",
+            "no_agent": True,
             "token_cost": 0,
             "schedule": ingest_schedule,
-            "deliver": "telegram-on-error",
+            "deliver": "telegram",
+            "script": ingest_script,
+            "workdir": str(resolved_root),
             "command": ingest_cmd,
             "hermes_cli_command": (
-                f"hermes cron add job-hunter-ingest --no-agent "
+                f"hermes cron create --name job-hunter-ingest --no-agent "
                 f"--schedule {shlex.quote(ingest_schedule)} "
-                f"--command {shlex.quote(ingest_shell)}"
+                f"--script {shlex.quote(ingest_script)} "
+                f"--deliver telegram"
             ),
         },
         {
             "id": "job-hunter-daily-digest",
+            "name": "job-hunter-daily-digest",
             "description": (
                 "Score pending matches (scoring model) and deliver multi-profile digest."
             ),
             "mode": "agent",
+            "no_agent": False,
             "provider": provider,
             "model": models.scoring,
             "telegram_model": models.telegram_chat,
+            "skills": [],
             "schedule": digest_schedule,
             "deliver": "telegram",
+            "workdir": str(resolved_root),
             "command": digest_cmd,
+            "prompt": digest_prompt,
             "hermes_cli_command": (
-                f"hermes cron add job-hunter-daily-digest "
+                f"hermes cron create --name job-hunter-daily-digest "
                 f"--schedule {shlex.quote(digest_schedule)} "
                 f"--provider {shlex.quote(provider)} "
                 f"--model {shlex.quote(models.telegram_chat)} "
@@ -161,38 +211,48 @@ def build_cron_manifest(
         },
         {
             "id": "job-hunter-career-optimizer",
+            "name": "job-hunter-career-optimizer",
             "description": "Weekly Career Optimizer report with owner-verified inline buttons.",
             "mode": "agent",
+            "no_agent": False,
             "provider": provider,
             "model": models.optimizer,
             "skill": f"{SKILL_PREFIX}career-optimizer",
+            "skills": [f"{SKILL_PREFIX}career-optimizer"],
             "schedule": optimizer_schedule,
             "deliver": "telegram",
+            "workdir": str(resolved_root),
             "command": optimizer_cmd,
+            "prompt": optimizer_prompt,
             "hermes_cli_command": (
-                f"hermes cron add job-hunter-career-optimizer "
+                f"hermes cron create --name job-hunter-career-optimizer "
                 f"--schedule {shlex.quote(optimizer_schedule)} "
                 f"--provider {shlex.quote(provider)} "
                 f"--model {shlex.quote(models.optimizer)} "
-                f"--skill {shlex.quote(f'{SKILL_PREFIX}career-optimizer')} "
+                f"--skills {shlex.quote(f'{SKILL_PREFIX}career-optimizer')} "
                 f"--deliver telegram "
                 f"--prompt {shlex.quote(optimizer_prompt)}"
             ),
         },
         {
             "id": "job-hunter-db-backup",
+            "name": "job-hunter-db-backup",
             "description": (
                 "Zero-token daily online SQLite WAL backup with integrity check and rotation."
             ),
             "mode": "no-agent",
+            "no_agent": True,
             "token_cost": 0,
             "schedule": backup_schedule,
-            "deliver": "telegram-on-error",
+            "deliver": "local",
+            "script": backup_script,
+            "workdir": str(resolved_root),
             "command": backup_cmd,
             "hermes_cli_command": (
-                f"hermes cron add job-hunter-db-backup --no-agent "
+                f"hermes cron create --name job-hunter-db-backup --no-agent "
                 f"--schedule {shlex.quote(backup_schedule)} "
-                f"--command {shlex.quote(backup_shell)}"
+                f"--script {shlex.quote(backup_script)} "
+                f"--deliver local"
             ),
         },
     ]
@@ -268,6 +328,9 @@ def inspect_setup_status(
         for slug in PRODUCTION_SKILLS
         if f"{SKILL_PREFIX}{slug}" not in installed_skills
     ]
+    scripts_dir = resolved_hermes / "scripts"
+    installed_scripts = [name for name in CRON_SCRIPT_NAMES if (scripts_dir / name).is_file()]
+    missing_scripts = [name for name in CRON_SCRIPT_NAMES if name not in installed_scripts]
 
     frontend_dist_built = (repo_root / "app" / "frontend" / "dist" / "index.html").is_file()
     config_exists = env.jobhunter_config_path.is_file()
@@ -277,7 +340,7 @@ def inspect_setup_status(
 
     if missing_required:
         next_step = "configure_missing_env"
-    elif missing_skills:
+    elif missing_skills or missing_scripts:
         next_step = "sync_hermes_skills"
     elif not frontend_dist_built:
         next_step = "build_frontend"
@@ -296,6 +359,8 @@ def inspect_setup_status(
         "frontend_dist_built": frontend_dist_built,
         "skills_installed": installed_skills,
         "skills_missing": missing_skills,
+        "cron_scripts_installed": installed_scripts,
+        "cron_scripts_missing": missing_scripts,
         "next_step": next_step,
     }
 

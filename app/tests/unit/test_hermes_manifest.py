@@ -9,11 +9,13 @@ import yaml
 
 from app.hermes.cli import main as hermes_cli_main
 from app.hermes.manifest import (
+    CRON_SCRIPT_NAMES,
     PRODUCTION_SKILLS,
     SKILL_PREFIX,
     build_cron_manifest,
     build_telegram_gateway_config,
     inspect_setup_status,
+    sync_scripts_to_hermes_home,
     sync_skills_to_hermes_home,
 )
 from app.shared.config import EnvSettings, PiiSettings, load_runtime_bundle
@@ -98,13 +100,27 @@ def test_cron_manifest_and_gateway_config_respect_dynamic_opencode_go_models(
 
     jobs_by_id = {job["id"]: job for job in manifest["jobs"]}
     assert jobs_by_id["job-hunter-ingest"]["mode"] == "no-agent"
+    assert jobs_by_id["job-hunter-ingest"]["no_agent"] is True
     assert jobs_by_id["job-hunter-ingest"]["token_cost"] == 0
+    assert jobs_by_id["job-hunter-ingest"]["script"] == "job-hunter-ingest.sh"
+    assert "hermes cron create" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
     assert "--no-agent" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
+    assert "--script job-hunter-ingest.sh" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
     assert jobs_by_id["job-hunter-career-optimizer"]["model"] == "qwen3.8-max"
     assert jobs_by_id["job-hunter-career-optimizer"]["skill"] == "job-hunter-career-optimizer"
+    assert (
+        "--skills job-hunter-career-optimizer"
+        in (jobs_by_id["job-hunter-career-optimizer"]["hermes_cli_command"])
+    )
     assert jobs_by_id["job-hunter-db-backup"]["mode"] == "no-agent"
+    assert jobs_by_id["job-hunter-db-backup"]["no_agent"] is True
     assert jobs_by_id["job-hunter-db-backup"]["token_cost"] == 0
+    assert jobs_by_id["job-hunter-db-backup"]["script"] == "job-hunter-db-backup.sh"
     assert "--no-agent" in jobs_by_id["job-hunter-db-backup"]["hermes_cli_command"]
+    assert (
+        "--script job-hunter-db-backup.sh"
+        in jobs_by_id["job-hunter-db-backup"]["hermes_cli_command"]
+    )
 
     serialized = json.dumps(manifest)
     assert "secret-bot-token" not in serialized
@@ -157,6 +173,13 @@ def test_inspect_setup_status_and_cli_subcommands(
     assert rc_sync == 0
     for slug in PRODUCTION_SKILLS:
         assert (hermes_home / "skills" / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
+    for script_name in CRON_SCRIPT_NAMES:
+        script_path = hermes_home / "scripts" / script_name
+        assert script_path.is_file()
+        assert os.access(script_path, os.X_OK)
+
+    synced_scripts = sync_scripts_to_hermes_home(hermes_home, repo_root=REPO_ROOT)
+    assert len(synced_scripts) == len(CRON_SCRIPT_NAMES)
 
     rc_cron = hermes_cli_main(["--env-file", str(env_path), "render-crons"])
     assert rc_cron == 0
@@ -207,6 +230,8 @@ def test_bootstrap_hermes_script_is_idempotent_in_isolated_env(tmp_path: Path) -
     assert (data_dir / "hermes" / "telegram-gateway.json").is_file()
     for slug in PRODUCTION_SKILLS:
         assert (hermes_home / "skills" / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
+    for script_name in CRON_SCRIPT_NAMES:
+        assert (hermes_home / "scripts" / script_name).is_file()
 
 
 def test_install_agent_guide_covers_one_prompt_flow_and_safety_rules() -> None:

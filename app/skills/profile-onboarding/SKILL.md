@@ -23,6 +23,8 @@ El sistema arranca completamente en blanco (`0` perfiles, sin país, idioma, mon
 
 ## Guion de Entrevista (breve, por etapas)
 
+> **Referencia exacta de esquemas (`extra="forbid"`):** antes de armar los JSON/YAML para guardar, consulta `app/examples/profiles/master_facts.yaml.example`, `app/examples/profiles/tracks/example-track.yaml.example` y `app/examples/config.yaml.example` (o `app/shared/contracts.py`) para respetar exactamente los nombres de campos.
+
 ### Etapa 1 — Contexto general y contacto (`.env`)
 Pregunta en 1 mensaje conciso:
 - Idioma preferido, zona horaria IANA (ej. `America/Argentina/Buenos_Aires`, `Europe/Madrid`, `UTC`) y moneda de referencia.
