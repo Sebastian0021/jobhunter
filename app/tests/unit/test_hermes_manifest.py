@@ -204,3 +204,20 @@ def test_bootstrap_hermes_script_is_idempotent_in_isolated_env(tmp_path: Path) -
     assert (data_dir / "hermes" / "telegram-gateway.json").is_file()
     for slug in PRODUCTION_SKILLS:
         assert (hermes_home / "skills" / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
+
+
+def test_install_agent_guide_covers_one_prompt_flow_and_safety_rules() -> None:
+    guide = REPO_ROOT / "INSTALL_AGENT.md"
+    assert guide.is_file()
+    text = guide.read_text(encoding="utf-8")
+    for required_snippet in (
+        "./scripts/init.sh",
+        "./scripts/bootstrap-hermes.sh",
+        "check-setup",
+        "OPENCODE_GO_API_KEY",
+        "TELEGRAM_OWNER_USER_ID",
+        "GATEWAY_ALLOW_ALL_USERS=false",
+        "job-hunter-profile-onboarding",
+        "opencode-go",
+    ):
+        assert required_snippet in text, f"INSTALL_AGENT.md missing {required_snippet!r}"
