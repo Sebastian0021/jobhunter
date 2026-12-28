@@ -6,15 +6,17 @@ import pytest
 
 from app.backend.ingestors import (
     ApifyIngestor,
+    BaseIngestor,
     ImapEmlIngestor,
     JobSpyIngestor,
     JsonApiIngestor,
     compute_dedup_hash,
     default_registry,
+    normalize_work_mode,
     parse_eml_message,
 )
 from app.shared.config import EnvSettings
-from app.shared.contracts import AppYamlConfig, IngestorConfig, WorkMode
+from app.shared.contracts import AppYamlConfig, IngestorConfig, JobOffer, TrackProfile, WorkMode
 
 
 def test_dedup_hash_ignores_tracking_params_and_whitespace() -> None:
@@ -249,3 +251,28 @@ def test_imap_eml_parser_and_readonly_mailbox_access() -> None:
     assert select_calls == [("INBOX", True)]
     assert len(offers) == 1
     assert offers[0].external_id == "linkedin-4012345678"
+
+
+def test_normalize_work_mode_handles_nan_numbers_and_labels() -> None:
+    assert normalize_work_mode(float("nan")) is None
+    assert normalize_work_mode(123.0) is None
+    assert normalize_work_mode("Híbrido") == WorkMode.HYBRID
+    assert normalize_work_mode(True) == WorkMode.REMOTE
+    assert normalize_work_mode(False) is None
+    assert normalize_work_mode(None) is None
+
+
+def test_base_ingestor_active_tracks_and_default_fetch_detail() -> None:
+    class DummyIngestor(BaseIngestor):
+        def fetch(self) -> list[JobOffer]:
+            return []
+
+    cfg = IngestorConfig(id="dummy-1", type="dummy", enabled=True)
+    ingestor = DummyIngestor(cfg, EnvSettings(_env_file=None))
+
+    assert ingestor.active_tracks == ()
+    assert ingestor.fetch_detail("https://example.test/job/1") is None
+
+    track = TrackProfile(track_id="backend-dev", enabled=True)
+    ingestor.set_active_tracks([track])
+    assert ingestor.active_tracks == (track,)

@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.shared.config import EnvSettings
-from app.shared.contracts import AppYamlConfig, IngestorConfig, JobOffer, WorkMode
+from app.shared.contracts import AppYamlConfig, IngestorConfig, JobOffer, TrackProfile, WorkMode
 
 _TRACKING_PARAMS_PREFIX = ("utm_", "fbclid", "gclid", "trk", "refid", "trackingid")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -52,12 +53,14 @@ def compute_dedup_hash(source_id: str, title: str, company: str, url: str) -> st
     return hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
 
 
-def normalize_work_mode(raw: str | bool | None) -> WorkMode | None:
+def normalize_work_mode(raw: str | bool | float | None) -> WorkMode | None:
     """Normalize heterogeneous work mode flags or labels into WorkMode."""
     if raw is None:
         return None
     if isinstance(raw, bool):
         return WorkMode.REMOTE if raw else None
+    if not isinstance(raw, str):
+        return None
     text = raw.strip().lower()
     if not text:
         return None
@@ -76,10 +79,23 @@ class BaseIngestor(ABC):
     def __init__(self, config: IngestorConfig, env: EnvSettings) -> None:
         self.config = config
         self.env = env
+        self._active_tracks: tuple[TrackProfile, ...] = ()
 
     @property
     def ingestor_id(self) -> str:
         return self.config.id
+
+    @property
+    def active_tracks(self) -> tuple[TrackProfile, ...]:
+        return self._active_tracks
+
+    def set_active_tracks(self, tracks: Sequence[TrackProfile]) -> None:
+        """Bind active TrackProfiles so ingestors can derive dynamic search queries."""
+        self._active_tracks = tuple(tracks)
+
+    def fetch_detail(self, url: str) -> str | None:
+        """Optionally fetch the full job description for a single offer URL."""
+        return None
 
     @abstractmethod
     def fetch(self) -> list[JobOffer]:
