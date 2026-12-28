@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <script>
+    window.mosaic = window.mosaic || {};
+    window.mosaic.providerData = window.mosaic.providerData || {};
+    window.mosaic.providerData["mosaic-provider-jobcards"]={
+      "metaData": {
+        "mosaicProviderJobCardsModel": {
+          "results": [
+            {
+              "jobkey": "0123456789abcdef",
+              "company": "Andes Systems",
+              "formattedLocation": "Buenos Aires, Buenos Aires",
+              "salary": "$ 2.000.000 por mes",
+              "pubDate": 1798070400000,
+              "formattedRelativeTime": "hace 3 días"
+            },
+            {
+              "jobkey": "fedcba9876543210",
+              "company": "Pampa Labs",
+              "formattedLocation": "Remoto en Argentina",
+              "formattedRelativeTime": "hace 2 días"
+            }
+          ]
+        }
+      }
+    };
+  </script>
+</head>
+<body>
+  <!-- Valid card enriched from mosaic JSON (pubDate epoch ms) -->
+  <div class="cardOutline tapItem">
+    <h2 class="jobTitle">
+      <a data-jk="0123456789abcdef" href="/rc/clk?jk=0123456789abcdef">
+        <span id="jobTitle-0123456789abcdef">Técnico Python</span>
+      </a>
+    </h2>
+    <div data-testid="belowJobSnippet">Automatización con Python y SQL.</div>
+  </div>
+
+  <!-- Valid card enriched from formattedRelativeTime (no pubDate) -->
+  <div class="cardOutline tapItem">
+    <h3 class="jobTitle">
+      <a data-jk="fedcba9876543210" href="/rc/clk?jk=fedcba9876543210">
+        <span id="jobTitle-fedcba9876543210">Backend Developer Remote</span>
+      </a>
+    </h3>
+    <span data-testid="company-name">Pampa Labs DOM</span>
+    <div data-testid="text-location">Remoto</div>
+    <div class="job-snippet">FastAPI y Docker en equipo distribuido.</div>
+  </div>
+
+  <!-- Sponsored stub card with generic 890abcdef prefix (must be ignored) -->
+  <div class="cardOutline tapItem">
+    <h2 class="jobTitle">
+      <a data-jk="890abcdef1234567" href="/rc/clk?jk=890abcdef1234567">
+        <span>Sponsored Duplicate</span>
+      </a>
+    </h2>
+  </div>
+
+  <!-- Invalid non-hex jk stub card (must be ignored) -->
+  <div class="cardOutline tapItem">
+    <h2 class="jobTitle">
+      <a data-jk="not-a-valid-key" href="/rc/clk?jk=not-a-valid-key">
+        <span>Stub Card</span>
+      </a>
+    </h2>
+  </div>
+
+  <nav aria-label="pagination">
+    <a aria-label="Siguiente" href="/jobs?start=10">Siguiente</a>
+  </nav>
+</body>
+</html>
