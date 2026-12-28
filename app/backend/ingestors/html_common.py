@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 import time
@@ -11,10 +12,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
+import httpx
 from bs4 import BeautifulSoup
 
 from app.backend.ingestors.base import canonicalize_url
 from app.shared.contracts import IngestorConfig, TrackProfile
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_BROWSER_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -204,6 +208,25 @@ def polite_delay(
         return
     delay = low if low == high else random.uniform(low, high)
     sleep_fn(delay)
+
+
+def fetch_html_content(
+    client: httpx.Client,
+    url: str,
+    *,
+    min_delay: float = 0.0,
+    max_delay: float = 0.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bytes | None:
+    """Perform a polite GET request returning response bytes or None on HTTP errors."""
+    polite_delay(min_delay, max_delay, sleep_fn=sleep_fn)
+    try:
+        response = client.get(url)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        logger.warning("HTTP error fetching %s: %s", url, exc)
+        return None
+    return response.content
 
 
 def _clean_optional_str(value: Any) -> str | None:
