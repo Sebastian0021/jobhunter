@@ -3,9 +3,23 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Literal
 
-from app.shared.contracts import JobOffer, TrackProfile
+from app.shared.contracts import (
+    JobOffer,
+    LexicalMatchBreakdown,
+    LexicalScoringConfig,
+    LexicalTermHit,
+    TrackProfile,
+    WorkMode,
+)
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_MISSING_LOCATION_TOKENS = frozenset({"", "-", "—", "–", "n/a", "none"})
+_BOUNDARY_SUFFIX_CHARS = "#+."
 
 
 @dataclass(frozen=True)
@@ -18,32 +32,136 @@ class PrefilterResult:
     matched_keywords: list[str] = field(default_factory=list)
     missing_keywords: list[str] = field(default_factory=list)
     reason: str = "passed"
+    breakdown: LexicalMatchBreakdown = field(default_factory=LexicalMatchBreakdown)
+
+
+def normalize_search_text(text: str | None) -> str:
+    """Normalize text for accent-insensitive, case-insensitive lexical matching."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return _WHITESPACE_RE.sub(" ", ascii_folded.casefold()).strip()
 
 
 def _contains_term(haystack: str, term: str) -> bool:
-    needle = term.strip().lower()
+    needle = normalize_search_text(term)
     if not needle:
         return False
-    # Use word boundaries when the term starts and ends with alphanumeric characters
-    # so short terms like "go" or "sql" don't false-match inside unrelated words.
-    if needle[0].isalnum() and needle[-1].isalnum():
-        pattern = rf"(?<!\w){re.escape(needle)}(?!\w)"
-        return re.search(pattern, haystack) is not None
+    prefix = r"(?<!\w)" if needle[0].isalnum() else ""
+    suffix = r"(?!\w)" if needle[-1].isalnum() or needle[-1] in _BOUNDARY_SUFFIX_CHARS else ""
+    if prefix or suffix:
+        return re.search(rf"{prefix}{re.escape(needle)}{suffix}", haystack) is not None
     return needle in haystack
 
 
-def evaluate_offer_for_track(offer: JobOffer, track: TrackProfile) -> PrefilterResult:
+def _evaluate_location(
+    offer: JobOffer,
+    track: TrackProfile,
+    haystack: str,
+) -> tuple[bool, float]:
+    cfg = track.lexical_scoring
+    offer_loc_norm = normalize_search_text(offer.location)
+    location_missing = offer_loc_norm in _MISSING_LOCATION_TOKENS
+    is_remote = offer.work_mode == WorkMode.REMOTE or any(
+        _contains_term(haystack, kw) for kw in cfg.remote_keywords
+    )
+
+    if not track.locations:
+        return True, 0.0
+    if is_remote:
+        return True, 1.0
+    if location_missing:
+        return True, 0.0
+    if any(_contains_term(offer_loc_norm, loc) for loc in track.locations):
+        return True, 1.0
+    if cfg.enforce_locations:
+        return False, 0.0
+    return True, 0.0
+
+
+def _compute_freshness_bonus(
+    published_at: datetime | None,
+    cfg: LexicalScoringConfig,
+    *,
+    now_utc: datetime | None = None,
+) -> float:
+    if published_at is None or cfg.max_freshness_score <= 0.0:
+        return 0.0
+    pub_utc = (
+        published_at.replace(tzinfo=UTC)
+        if published_at.tzinfo is None
+        else published_at.astimezone(UTC)
+    )
+    ref = now_utc or datetime.now(UTC)
+    ref_utc = ref.replace(tzinfo=UTC) if ref.tzinfo is None else ref.astimezone(UTC)
+    age_days = max(0.0, (ref_utc - pub_utc).total_seconds() / 86400.0)
+    ratio = (cfg.max_active_days - age_days) / cfg.max_active_days
+    return round(cfg.max_freshness_score * ratio, 2)
+
+
+def _record_hit(
+    hits: list[LexicalTermHit],
+    seen: set[str],
+    haystack: str,
+    term: str,
+    weight: float,
+    category: Literal["keyword", "penalty", "role", "preferred"],
+) -> None:
+    norm = normalize_search_text(term)
+    if not norm or norm in seen:
+        return
+    if _contains_term(haystack, term):
+        seen.add(norm)
+        hits.append(LexicalTermHit(term=term, weight=float(weight), category=category))
+
+
+def _collect_term_hits(
+    haystack: str,
+    track: TrackProfile,
+    *,
+    include_explicit_weights: bool,
+) -> list[LexicalTermHit]:
+    cfg = track.lexical_scoring
+    hits: list[LexicalTermHit] = []
+    seen: set[str] = set()
+
+    if include_explicit_weights:
+        for term, weight in cfg.keyword_weights.items():
+            category: Literal["keyword", "penalty"] = "penalty" if weight < 0 else "keyword"
+            _record_hit(hits, seen, haystack, term, weight, category)
+
+    if cfg.default_preferred_weight > 0.0:
+        for kw in track.preferred_keywords:
+            _record_hit(hits, seen, haystack, kw, cfg.default_preferred_weight, "preferred")
+
+    if cfg.default_role_weight > 0.0:
+        for role in track.target_roles:
+            _record_hit(hits, seen, haystack, role, cfg.default_role_weight, "role")
+
+    hits.sort(key=lambda hit: (-abs(hit.weight), normalize_search_text(hit.term)))
+    return hits
+
+
+def evaluate_offer_for_track(
+    offer: JobOffer,
+    track: TrackProfile,
+    *,
+    now_utc: datetime | None = None,
+) -> PrefilterResult:
     """Evaluate a JobOffer against a dynamic TrackProfile without spending LLM tokens."""
-    haystack = " ".join(
-        part
-        for part in (
-            offer.title,
-            offer.company,
-            offer.location or "",
-            offer.description_raw,
+    haystack = normalize_search_text(
+        " ".join(
+            part
+            for part in (
+                offer.title,
+                offer.company,
+                offer.location or "",
+                offer.description_raw,
+            )
+            if part
         )
-        if part
-    ).lower()
+    )
 
     for dealbreaker in track.dealbreakers:
         if _contains_term(haystack, dealbreaker):
@@ -62,24 +180,74 @@ def evaluate_offer_for_track(offer: JobOffer, track: TrackProfile) -> PrefilterR
             reason=f"work_mode_mismatch:{offer.work_mode.value}",
         )
 
+    cfg = track.lexical_scoring
     matched_required = [kw for kw in track.required_keywords if _contains_term(haystack, kw)]
     missing_required = [kw for kw in track.required_keywords if kw not in matched_required]
-    if missing_required:
+    if track.required_keywords:
+        failed_required = (
+            bool(missing_required) if cfg.required_keywords_mode == "all" else not matched_required
+        )
+        if failed_required:
+            return PrefilterResult(
+                track_id=track.track_id,
+                passed=False,
+                lexical_score=0.0,
+                matched_keywords=matched_required,
+                missing_keywords=missing_required,
+                reason="missing_required_keywords",
+            )
+
+    loc_ok, location_bonus = _evaluate_location(offer, track, haystack)
+    if not loc_ok:
         return PrefilterResult(
             track_id=track.track_id,
             passed=False,
             lexical_score=0.0,
             matched_keywords=matched_required,
             missing_keywords=missing_required,
-            reason="missing_required_keywords",
+            reason="location_mismatch",
         )
 
+    if cfg.uses_weighted_mode:
+        hits = _collect_term_hits(haystack, track, include_explicit_weights=True)
+        terms_sum = sum(hit.weight for hit in hits)
+        source_bonus = round(float(cfg.source_bonuses.get(offer.source_id, 0.0)), 2)
+        freshness_bonus = _compute_freshness_bonus(offer.published_at, cfg, now_utc=now_utc)
+        raw_total = terms_sum + location_bonus + source_bonus + freshness_bonus
+        score = round(max(0.0, min(100.0, raw_total)), 2)
+        breakdown = LexicalMatchBreakdown(
+            matched_terms=hits,
+            location_bonus=round(location_bonus, 2),
+            source_bonus=source_bonus,
+            freshness_bonus=freshness_bonus,
+            total_score=score,
+        )
+        matched_keywords = list(dict.fromkeys([*matched_required, *(h.term for h in hits)]))
+        if score < cfg.min_score:
+            return PrefilterResult(
+                track_id=track.track_id,
+                passed=False,
+                lexical_score=score,
+                matched_keywords=matched_keywords,
+                missing_keywords=missing_required,
+                reason="below_min_lexical_score",
+                breakdown=breakdown,
+            )
+        return PrefilterResult(
+            track_id=track.track_id,
+            passed=True,
+            lexical_score=score,
+            matched_keywords=matched_keywords,
+            missing_keywords=missing_required,
+            reason="passed",
+            breakdown=breakdown,
+        )
+
+    # Legacy Fase 1 scoring formula for tracks without explicit keyword_weights
     matched_preferred = [kw for kw in track.preferred_keywords if _contains_term(haystack, kw)]
     matched_roles = [role for role in track.target_roles if _contains_term(haystack, role)]
-
     all_matched = list(dict.fromkeys([*matched_required, *matched_preferred]))
 
-    # Simple bounded 0..100 lexical score (used for prioritization before LLM scoring)
     score = 40.0
     if track.preferred_keywords:
         score += 40.0 * (len(matched_preferred) / len(track.preferred_keywords))
@@ -89,11 +257,20 @@ def evaluate_offer_for_track(offer: JobOffer, track: TrackProfile) -> PrefilterR
         score += 20.0
     score = round(min(score, 100.0), 2)
 
+    hits = _collect_term_hits(haystack, track, include_explicit_weights=False)
+    breakdown = LexicalMatchBreakdown(
+        matched_terms=hits,
+        location_bonus=round(location_bonus, 2),
+        source_bonus=0.0,
+        freshness_bonus=0.0,
+        total_score=score,
+    )
     return PrefilterResult(
         track_id=track.track_id,
         passed=True,
         lexical_score=score,
         matched_keywords=all_matched,
-        missing_keywords=[],
+        missing_keywords=missing_required,
         reason="passed",
+        breakdown=breakdown,
     )

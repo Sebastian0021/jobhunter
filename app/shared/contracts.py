@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -109,11 +110,64 @@ class FormAnswers(StrictModel):
     availability_note: str = ""
 
 
+class LexicalScoringConfig(StrictModel):
+    keyword_weights: dict[str, float] = Field(default_factory=dict)
+    default_preferred_weight: float = Field(default=3.0, ge=0.0, le=20.0)
+    default_role_weight: float = Field(default=5.0, ge=0.0, le=20.0)
+    remote_keywords: list[str] = Field(
+        default_factory=lambda: ["remoto", "remote", "teletrabajo", "anywhere", "work from home"]
+    )
+    source_bonuses: dict[str, float] = Field(default_factory=dict)
+    min_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    enforce_locations: bool = False
+    required_keywords_mode: Literal["all", "any"] = "all"
+    max_active_days: int = Field(default=14, ge=1, le=365)
+    max_freshness_score: float = Field(default=5.0, ge=0.0, le=25.0)
+
+    @field_validator("keyword_weights")
+    @classmethod
+    def _validate_keyword_weights(cls, value: dict[str, float]) -> dict[str, float]:
+        cleaned: dict[str, float] = {}
+        for raw_key, raw_weight in value.items():
+            key = str(raw_key).strip()
+            if not key:
+                msg = "keyword_weights keys cannot be empty"
+                raise ValueError(msg)
+            weight = float(raw_weight)
+            if not math.isfinite(weight) or weight == 0.0 or not (-20.0 <= weight <= 20.0):
+                msg = (
+                    f"Invalid keyword weight {raw_weight!r} for {key!r}: "
+                    "must be in [-20, 20] and non-zero"
+                )
+                raise ValueError(msg)
+            cleaned[key] = weight
+        return cleaned
+
+    @property
+    def uses_weighted_mode(self) -> bool:
+        return bool(self.keyword_weights or self.source_bonuses or self.min_score > 0.0)
+
+
+class LexicalTermHit(StrictModel):
+    term: str
+    weight: float
+    category: Literal["keyword", "penalty", "role", "preferred"]
+
+
+class LexicalMatchBreakdown(StrictModel):
+    matched_terms: list[LexicalTermHit] = Field(default_factory=list)
+    location_bonus: float = 0.0
+    source_bonus: float = 0.0
+    freshness_bonus: float = 0.0
+    total_score: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
 class TrackProfile(StrictModel):
     schema_version: Literal[1] = 1
     track_id: TrackSlug
     display_name: str = ""
     enabled: bool = False
+    search_queries: list[str] = Field(default_factory=list)
     target_roles: list[str] = Field(default_factory=list)
     required_keywords: list[str] = Field(default_factory=list)
     preferred_keywords: list[str] = Field(default_factory=list)
@@ -125,6 +179,7 @@ class TrackProfile(StrictModel):
     cv_settings: CvSettings = Field(default_factory=CvSettings)
     ingestors: list[str] = Field(default_factory=list)
     form_answers: FormAnswers = Field(default_factory=FormAnswers)
+    lexical_scoring: LexicalScoringConfig = Field(default_factory=LexicalScoringConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +405,8 @@ class JobMatch(BaseModel):
     job_id: int = Field(ge=1)
     track_id: TrackSlug
     prefilter_passed: bool = False
+    lexical_score: float | None = Field(default=None, ge=0, le=100)
+    lexical_breakdown: LexicalMatchBreakdown | None = None
     score_grade: ScoreGrade | None = None
     score_numeric: float | None = Field(default=None, ge=0, le=100)
     ats_keywords_matched: list[str] = Field(default_factory=list)
