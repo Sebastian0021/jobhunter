@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -22,6 +23,9 @@ from app.backend.api.schemas import (
     PrepareCvResponse,
     ScraperHealthResponse,
     TrackMatchView,
+    TrackScoringConfigView,
+    TrackScoringUpdateRequest,
+    TrackScoringUpdateResponse,
     TracksListResponse,
     TrackSummary,
 )
@@ -29,14 +33,16 @@ from app.backend.cv_engine.rendercv_runner import prepare_tailored_cv_for_job
 from app.backend.ingestors import IngestorRegistry
 from app.backend.ingestors.enrichment import enrich_job_description_in_db
 from app.backend.llm.hermes_client import HermesClient, row_to_job_offer, score_pending_matches
-from app.backend.pipeline import sync_tracks_to_db
+from app.backend.pipeline import recalculate_lexical_scores, sync_tracks_to_db
 from app.backend.prefilter import evaluate_offer_for_track
+from app.hermes.profiles import save_track_profile_yaml
 from app.shared.config import PiiSettings, RuntimeBundle
 from app.shared.contracts import (
     ApplicationStatus,
     LexicalMatchBreakdown,
     ScoreGrade,
     ScraperRunStatus,
+    TrackProfile,
     WorkMode,
 )
 from app.shared.db import init_db, write_transaction
@@ -913,4 +919,85 @@ def upsert_application_for_job(
         job=_row_to_job_summary(joined, prefix="j_"),
         match=_row_to_match_view(joined, prefix="m_"),
         application=app_view,
+    )
+
+
+def _track_to_scoring_view(track: TrackProfile) -> TrackScoringConfigView:
+    return TrackScoringConfigView(
+        track_id=track.track_id,
+        display_name=track.display_name or track.track_id,
+        search_queries=list(track.search_queries),
+        target_roles=list(track.target_roles),
+        required_keywords=list(track.required_keywords),
+        preferred_keywords=list(track.preferred_keywords),
+        dealbreakers=list(track.dealbreakers),
+        locations=list(track.locations),
+        lexical_scoring=track.lexical_scoring,
+    )
+
+
+def get_track_scoring_config(
+    bundle: RuntimeBundle,
+    *,
+    track_id: str,
+) -> TrackScoringConfigView:
+    """Return editable lexical scoring and query configuration for a dynamic track."""
+    track = bundle.tracks.get(track_id)
+    if track is None:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+    return _track_to_scoring_view(track)
+
+
+def _clean_str_list(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in values:
+        item = raw.strip()
+        if not item:
+            continue
+        key = item.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(item)
+    return cleaned
+
+
+def update_track_scoring_config(
+    bundle: RuntimeBundle,
+    *,
+    track_id: str,
+    update: TrackScoringUpdateRequest,
+) -> TrackScoringUpdateResponse:
+    """Validate (anti-PII), atomically update track YAML, and recalculate lexical scores."""
+    track = bundle.tracks.get(track_id)
+    if track is None:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    merged_profile = track.model_copy(
+        update={
+            "search_queries": _clean_str_list(update.search_queries),
+            "target_roles": _clean_str_list(update.target_roles),
+            "required_keywords": _clean_str_list(update.required_keywords),
+            "preferred_keywords": _clean_str_list(update.preferred_keywords),
+            "dealbreakers": _clean_str_list(update.dealbreakers),
+            "locations": _clean_str_list(update.locations),
+            "lexical_scoring": update.lexical_scoring,
+        }
+    )
+    saved_profile, _ = save_track_profile_yaml(
+        merged_profile.model_dump(mode="json"),
+        Path(bundle.config.app.tracks_dir),
+        db_path=bundle.env.jobhunter_db_path,
+    )
+    updated_bundle = replace(
+        bundle,
+        tracks={**bundle.tracks, track_id: saved_profile},
+    )
+    recalculated = recalculate_lexical_scores(updated_bundle, track_id=track_id)
+    return TrackScoringUpdateResponse(
+        config=_track_to_scoring_view(saved_profile),
+        recalculated_matches=recalculated,
     )

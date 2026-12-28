@@ -23,6 +23,12 @@ export type PrepareCvResponse = Schemas["PrepareCvResponse"]
 export type QaViolationView = Schemas["QaViolationView"]
 export type ScoreGrade = Schemas["ScoreGrade"]
 export type BatchScoreResponse = Schemas["BatchScoreResponse"]
+export type LexicalMatchBreakdown = Schemas["LexicalMatchBreakdown"]
+export type LexicalTermHit = Schemas["LexicalTermHit"]
+export type LexicalScoringConfig = Schemas["LexicalScoringConfig"]
+export type TrackScoringConfigView = Schemas["TrackScoringConfigView"]
+export type TrackScoringUpdateRequest = Schemas["TrackScoringUpdateRequest"]
+export type TrackScoringUpdateResponse = Schemas["TrackScoringUpdateResponse"]
 
 export type JobsQuery = NonNullable<operations["api_list_jobs_api_jobs_get"]["parameters"]["query"]>
 
@@ -119,3 +125,9 @@ export const updateApplication = (
 
 export const getCvPdfUrl = (jobId: number, trackId: string) =>
   `/api/jobs/${jobId}/tracks/${enc(trackId)}/cv.pdf`
+
+export const fetchTrackScoring = (trackId: string) =>
+  request<TrackScoringConfigView>("GET", `/api/tracks/${enc(trackId)}/scoring`)
+
+export const updateTrackScoring = (trackId: string, body: TrackScoringUpdateRequest) =>
+  request<TrackScoringUpdateResponse>("PUT", `/api/tracks/${enc(trackId)}/scoring`, { body })

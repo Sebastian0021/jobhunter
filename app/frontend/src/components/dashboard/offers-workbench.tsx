@@ -44,8 +44,10 @@ import {
   APPLICATION_STATUS_LABELS,
   WORK_MODE_LABELS,
   formatSalaryRange,
+  formatSignedWeight,
   gradeBadgeVariant,
   statusBadgeVariant,
+  weightBadgeVariant,
 } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -242,7 +244,7 @@ export function OffersWorkbench({
                           {job.location ? ` · ${job.location}` : ""}
                         </span>
                       </div>
-                      {match?.score_grade && (
+                      {match?.score_grade ? (
                         <Badge
                           variant={gradeBadgeVariant(match.score_grade)}
                           className="shrink-0 font-mono"
@@ -250,8 +252,26 @@ export function OffersWorkbench({
                           {match.score_grade}
                           {match.score_numeric != null ? ` ${Math.round(match.score_numeric)}` : ""}
                         </Badge>
-                      )}
+                      ) : match?.lexical_score != null ? (
+                        <Badge variant="outline" className="shrink-0 font-mono">
+                          Léxico {Math.round(match.lexical_score)}
+                        </Badge>
+                      ) : null}
                     </div>
+
+                    {(match?.lexical_breakdown?.matched_terms?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(match?.lexical_breakdown?.matched_terms ?? []).slice(0, 3).map((hit) => (
+                          <Badge
+                            key={`${hit.category}:${hit.term}`}
+                            variant={weightBadgeVariant(hit.weight)}
+                          >
+                            <span>{hit.term}</span>
+                            <span className="font-mono">{formatSignedWeight(hit.weight)}</span>
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {job.work_mode && (

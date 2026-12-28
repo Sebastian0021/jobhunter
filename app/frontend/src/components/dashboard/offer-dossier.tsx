@@ -55,8 +55,10 @@ import {
   formatAnswerLabel,
   formatSalaryRange,
   formatShortDate,
+  formatSignedWeight,
   gradeBadgeVariant,
   statusBadgeVariant,
+  weightBadgeVariant,
 } from "@/lib/format"
 
 interface OfferDossierProps {
@@ -371,18 +373,87 @@ export function OfferDossier({
           </Alert>
         )}
 
+        {currentMatch &&
+          (currentMatch.lexical_breakdown != null || currentMatch.lexical_score != null) && (
+            <section className="flex flex-col gap-3 rounded-lg border bg-card p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-medium text-foreground">
+                  Desglose del match léxico ($0)
+                </h3>
+                <Badge variant="outline" className="font-mono">
+                  {Math.round(
+                    (currentMatch.lexical_breakdown?.total_score ??
+                      currentMatch.lexical_score ??
+                      0) * 10
+                  ) / 10}{" "}
+                  / 100
+                </Badge>
+              </div>
+
+              {(currentMatch.lexical_breakdown?.matched_terms?.length ?? 0) > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(currentMatch.lexical_breakdown?.matched_terms ?? []).map((hit) => (
+                    <Badge
+                      key={`${hit.category}:${hit.term}`}
+                      variant={weightBadgeVariant(hit.weight)}
+                    >
+                      <span>{hit.term}</span>
+                      <span className="font-mono">{formatSignedWeight(hit.weight)}</span>
+                    </Badge>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Sin palabras clave ponderadas detectadas en esta oferta.
+                </p>
+              )}
+
+              {currentMatch.lexical_breakdown &&
+                (currentMatch.lexical_breakdown.location_bonus !== 0 ||
+                  currentMatch.lexical_breakdown.source_bonus !== 0 ||
+                  currentMatch.lexical_breakdown.freshness_bonus !== 0) && (
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    {currentMatch.lexical_breakdown.location_bonus !== 0 && (
+                      <span>
+                        Ubicación{" "}
+                        <span className="font-mono text-foreground">
+                          {formatSignedWeight(currentMatch.lexical_breakdown.location_bonus)}
+                        </span>
+                      </span>
+                    )}
+                    {currentMatch.lexical_breakdown.source_bonus !== 0 && (
+                      <span>
+                        Fuente{" "}
+                        <span className="font-mono text-foreground">
+                          {formatSignedWeight(currentMatch.lexical_breakdown.source_bonus)}
+                        </span>
+                      </span>
+                    )}
+                    {currentMatch.lexical_breakdown.freshness_bonus !== 0 && (
+                      <span>
+                        Frescura{" "}
+                        <span className="font-mono text-foreground">
+                          {formatSignedWeight(currentMatch.lexical_breakdown.freshness_bonus)}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
+            </section>
+          )}
+
         {currentMatch && (
           <section className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-medium text-foreground">Evaluación ATS</h3>
+              <h3 className="text-sm font-medium text-foreground">Evaluación ATS (IA)</h3>
               <span className="font-mono text-xs text-muted-foreground">
                 {currentMatch.scored_at
                   ? `Evaluada ${formatShortDate(currentMatch.scored_at)}`
-                  : "Solo prefiltro léxico"}
+                  : "Pendiente de evaluación IA"}
               </span>
             </div>
 
-            {currentMatch.rationale && (
+            {currentMatch.scored_at && currentMatch.rationale && (
               <p className="max-w-[70ch] text-sm leading-relaxed text-muted-foreground">
                 {currentMatch.rationale}
               </p>

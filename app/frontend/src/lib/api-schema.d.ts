@@ -157,6 +157,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracks/{track_id}/scoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get Track Scoring */
+        get: operations["api_get_track_scoring_api_tracks__track_id__scoring_get"];
+        /** Api Update Track Scoring */
+        put: operations["api_update_track_scoring_api_tracks__track_id__scoring_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -429,6 +447,55 @@ export interface components {
              */
             total_score: number;
         };
+        /** LexicalScoringConfig */
+        LexicalScoringConfig: {
+            /**
+             * Default Preferred Weight
+             * @default 3
+             */
+            default_preferred_weight: number;
+            /**
+             * Default Role Weight
+             * @default 5
+             */
+            default_role_weight: number;
+            /**
+             * Enforce Locations
+             * @default false
+             */
+            enforce_locations: boolean;
+            /** Keyword Weights */
+            keyword_weights?: {
+                [key: string]: number;
+            };
+            /**
+             * Max Active Days
+             * @default 14
+             */
+            max_active_days: number;
+            /**
+             * Max Freshness Score
+             * @default 5
+             */
+            max_freshness_score: number;
+            /**
+             * Min Score
+             * @default 0
+             */
+            min_score: number;
+            /** Remote Keywords */
+            remote_keywords?: string[];
+            /**
+             * Required Keywords Mode
+             * @default all
+             * @enum {string}
+             */
+            required_keywords_mode: "all" | "any";
+            /** Source Bonuses */
+            source_bonuses?: {
+                [key: string]: number;
+            };
+        };
         /** LexicalTermHit */
         LexicalTermHit: {
             /**
@@ -538,6 +605,51 @@ export interface components {
             scored_at: string | null;
             /** Track Id */
             track_id: string;
+        };
+        /** TrackScoringConfigView */
+        TrackScoringConfigView: {
+            /** Dealbreakers */
+            dealbreakers: string[];
+            /** Display Name */
+            display_name: string;
+            lexical_scoring: components["schemas"]["LexicalScoringConfig"];
+            /** Locations */
+            locations: string[];
+            /** Preferred Keywords */
+            preferred_keywords: string[];
+            /** Required Keywords */
+            required_keywords: string[];
+            /** Search Queries */
+            search_queries: string[];
+            /** Target Roles */
+            target_roles: string[];
+            /** Track Id */
+            track_id: string;
+        };
+        /** TrackScoringUpdateRequest */
+        TrackScoringUpdateRequest: {
+            /** Dealbreakers */
+            dealbreakers?: string[];
+            lexical_scoring?: components["schemas"]["LexicalScoringConfig"];
+            /** Locations */
+            locations?: string[];
+            /** Preferred Keywords */
+            preferred_keywords?: string[];
+            /** Required Keywords */
+            required_keywords?: string[];
+            /** Search Queries */
+            search_queries?: string[];
+            /** Target Roles */
+            target_roles?: string[];
+        };
+        /** TrackScoringUpdateResponse */
+        TrackScoringUpdateResponse: {
+            config: components["schemas"]["TrackScoringConfigView"];
+            /**
+             * Recalculated Matches
+             * @default 0
+             */
+            recalculated_matches: number;
         };
         /** TracksListResponse */
         TracksListResponse: {
@@ -897,6 +1009,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TracksListResponse"];
+                };
+            };
+        };
+    };
+    api_get_track_scoring_api_tracks__track_id__scoring_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackScoringConfigView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_update_track_scoring_api_tracks__track_id__scoring_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrackScoringUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackScoringUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

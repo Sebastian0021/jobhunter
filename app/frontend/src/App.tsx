@@ -1,7 +1,14 @@
 import * as React from "react"
-import { ActivityIcon, BriefcaseIcon, CompassIcon, KanbanSquareIcon } from "lucide-react"
+import {
+  ActivityIcon,
+  BriefcaseIcon,
+  CompassIcon,
+  KanbanSquareIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react"
 
 import { KanbanBoard } from "@/components/dashboard/kanban-board"
+import { KeywordScoringEditor } from "@/components/dashboard/keyword-scoring-editor"
 import { OffersWorkbench } from "@/components/dashboard/offers-workbench"
 import { ScrapersPanel } from "@/components/dashboard/scrapers-panel"
 import { TopBar } from "@/components/dashboard/top-bar"
@@ -32,7 +39,7 @@ import {
   runBatchScoring,
 } from "@/lib/api"
 
-type ActiveTab = "offers" | "kanban" | "scrapers"
+type ActiveTab = "offers" | "kanban" | "scoring" | "scrapers"
 
 export function App() {
   const [activeTab, setActiveTab] = React.useState<ActiveTab>("offers")
@@ -223,7 +230,12 @@ export function App() {
           <Tabs
             value={activeTab}
             onValueChange={(next) => {
-              if (next === "offers" || next === "kanban" || next === "scrapers") {
+              if (
+                next === "offers" ||
+                next === "kanban" ||
+                next === "scoring" ||
+                next === "scrapers"
+              ) {
                 setActiveTab(next)
               }
             }}
@@ -243,6 +255,10 @@ export function App() {
                   <Badge variant="secondary" className="font-mono">
                     {applications.length}
                   </Badge>
+                </TabsTrigger>
+                <TabsTrigger value="scoring">
+                  <SlidersHorizontalIcon />
+                  Palabras y Pesos
                 </TabsTrigger>
                 <TabsTrigger value="scrapers">
                   <ActivityIcon />
@@ -311,6 +327,10 @@ export function App() {
                 onInspectOffer={handleInspectFromKanban}
                 onUpdated={triggerRefresh}
               />
+            </TabsContent>
+
+            <TabsContent value="scoring" className="pt-2">
+              <KeywordScoringEditor activeTrack={activeTrack} onSaved={triggerRefresh} />
             </TabsContent>
 
             <TabsContent value="scrapers" className="pt-2">

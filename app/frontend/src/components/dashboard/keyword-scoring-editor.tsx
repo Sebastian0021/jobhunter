@@ -1,0 +1,718 @@
+import * as React from "react"
+import {
+  PlusIcon,
+  RefreshCwIcon,
+  SaveIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react"
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { toast } from "@/components/ui/toast"
+import {
+  type TrackScoringConfigView,
+  type TrackScoringUpdateRequest,
+  type TrackSummary,
+  fetchTrackScoring,
+  updateTrackScoring,
+} from "@/lib/api"
+import { formatSignedWeight, weightBadgeVariant } from "@/lib/format"
+
+interface KeywordScoringEditorProps {
+  activeTrack: TrackSummary | null
+  onSaved: () => Promise<void>
+}
+
+interface ChipListEditorProps {
+  id: string
+  label: string
+  description: string
+  placeholder: string
+  values: string[]
+  variant?: "secondary" | "outline" | "destructive"
+  onChange: (next: string[]) => void
+}
+
+const WEIGHT_PRESETS = [
+  { label: "Crítica +8", value: "8" },
+  { label: "Alta +5", value: "5" },
+  { label: "Media +3", value: "3" },
+  { label: "Plus +1", value: "1" },
+  { label: "Penalizar -3", value: "-3" },
+]
+
+function ChipListEditor({
+  id,
+  label,
+  description,
+  placeholder,
+  values,
+  variant = "secondary",
+  onChange,
+}: ChipListEditorProps) {
+  const [draft, setDraft] = React.useState("")
+
+  const handleAdd = () => {
+    const trimmed = draft.trim()
+    if (!trimmed) return
+    if (values.some((item) => item.toLowerCase() === trimmed.toLowerCase())) {
+      setDraft("")
+      return
+    }
+    onChange([...values, trimmed])
+    setDraft("")
+  }
+
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldDescription>{description}</FieldDescription>
+      <div className="flex gap-2">
+        <Input
+          id={id}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault()
+              handleAdd()
+            }
+          }}
+          placeholder={placeholder}
+        />
+        <Button type="button" variant="outline" onClick={handleAdd}>
+          <PlusIcon data-icon="inline-start" />
+          Agregar
+        </Button>
+      </div>
+      {values.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {values.map((item) => (
+            <Badge key={item} variant={variant}>
+              <span>{item}</span>
+              <button
+                type="button"
+                aria-label={`Quitar ${item}`}
+                onClick={() => onChange(values.filter((v) => v !== item))}
+                className="inline-flex cursor-pointer items-center justify-center rounded-full opacity-75 transition-opacity hover:opacity-100"
+              >
+                <XIcon />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      )}
+    </Field>
+  )
+}
+
+interface ScoringDraft {
+  search_queries: string[]
+  target_roles: string[]
+  required_keywords: string[]
+  preferred_keywords: string[]
+  dealbreakers: string[]
+  locations: string[]
+  lexical_scoring: {
+    keyword_weights: Record<string, number>
+    default_preferred_weight: number
+    default_role_weight: number
+    remote_keywords: string[]
+    source_bonuses: Record<string, number>
+    min_score: number
+    enforce_locations: boolean
+    required_keywords_mode: "all" | "any"
+    max_active_days: number
+    max_freshness_score: number
+  }
+}
+
+function toDraft(config: TrackScoringConfigView): ScoringDraft {
+  const scoring = config.lexical_scoring
+  return {
+    search_queries: [...(config.search_queries ?? [])],
+    target_roles: [...(config.target_roles ?? [])],
+    required_keywords: [...(config.required_keywords ?? [])],
+    preferred_keywords: [...(config.preferred_keywords ?? [])],
+    dealbreakers: [...(config.dealbreakers ?? [])],
+    locations: [...(config.locations ?? [])],
+    lexical_scoring: {
+      keyword_weights: { ...(scoring?.keyword_weights ?? {}) },
+      default_preferred_weight: scoring?.default_preferred_weight ?? 3,
+      default_role_weight: scoring?.default_role_weight ?? 5,
+      remote_keywords: [...(scoring?.remote_keywords ?? [])],
+      source_bonuses: { ...(scoring?.source_bonuses ?? {}) },
+      min_score: scoring?.min_score ?? 0,
+      enforce_locations: scoring?.enforce_locations ?? false,
+      required_keywords_mode: scoring?.required_keywords_mode ?? "all",
+      max_active_days: scoring?.max_active_days ?? 14,
+      max_freshness_score: scoring?.max_freshness_score ?? 5,
+    },
+  }
+}
+
+export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEditorProps) {
+  const [loadedTrackId, setLoadedTrackId] = React.useState<string | null>(null)
+  const [draft, setDraft] = React.useState<ScoringDraft | null>(null)
+  const [loading, setLoading] = React.useState(false)
+  const [saving, setSaving] = React.useState(false)
+  const [dirty, setDirty] = React.useState(false)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [saveError, setSaveError] = React.useState<string | null>(null)
+
+  const [newTerm, setNewTerm] = React.useState("")
+  const [newWeight, setNewWeight] = React.useState("5")
+  const [termError, setTermError] = React.useState<string | null>(null)
+
+  const trackId = activeTrack?.track_id ?? null
+
+  const reloadScoring = React.useCallback(async (id: string) => {
+    setLoading(true)
+    setLoadError(null)
+    setSaveError(null)
+    try {
+      const config = await fetchTrackScoring(id)
+      setDraft(toDraft(config))
+      setLoadedTrackId(id)
+      setDirty(false)
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "No se pudo cargar la configuración de pesos."
+      )
+      setDraft(null)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!trackId) {
+      setDraft(null)
+      setLoadedTrackId(null)
+      return
+    }
+    void reloadScoring(trackId)
+  }, [reloadScoring, trackId])
+
+  if (!activeTrack) {
+    return (
+      <Card>
+        <CardContent className="py-12">
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <SlidersHorizontalIcon />
+              </EmptyMedia>
+              <EmptyTitle>Seleccioná un perfil para editar pesos</EmptyTitle>
+              <EmptyDescription>
+                Elegí un perfil activo en la barra superior para ajustar sus palabras clave,
+                penalizaciones, consultas de búsqueda y reglas de ubicación.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </CardContent>
+      </Card>
+    )
+  }
+
+  if (loading || (trackId !== loadedTrackId && !loadError)) {
+    return (
+      <Card>
+        <CardHeader>
+          <Skeleton className="h-6 w-56" />
+          <Skeleton className="h-4 w-80" />
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-48 w-full" />
+        </CardContent>
+      </Card>
+    )
+  }
+
+  if (loadError || !draft) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>No se pudo cargar la configuración del perfil</AlertTitle>
+        <AlertDescription>{loadError ?? "Configuración no disponible."}</AlertDescription>
+      </Alert>
+    )
+  }
+
+  const weightEntries = Object.entries(draft.lexical_scoring.keyword_weights).sort(
+    ([termA, weightA], [termB, weightB]) => {
+      const diff = Math.abs(weightB) - Math.abs(weightA)
+      return diff !== 0 ? diff : termA.localeCompare(termB)
+    }
+  )
+
+  const mutateDraft = (updater: (current: ScoringDraft) => ScoringDraft) => {
+    setDraft((current) => (current ? updater(current) : current))
+    setDirty(true)
+    setSaveError(null)
+  }
+
+  const validateWeight = (raw: string): number | null => {
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed) || parsed === 0 || parsed < -20 || parsed > 20) {
+      return null
+    }
+    return Math.round(parsed * 10) / 10
+  }
+
+  const handleAddWeight = () => {
+    const term = newTerm.trim()
+    if (!term) {
+      setTermError("Escribí una palabra o frase.")
+      return
+    }
+    const weight = validateWeight(newWeight)
+    if (weight === null) {
+      setTermError("El peso debe estar entre -20 y 20, y no puede ser 0.")
+      return
+    }
+    setTermError(null)
+    mutateDraft((current) => ({
+      ...current,
+      lexical_scoring: {
+        ...current.lexical_scoring,
+        keyword_weights: {
+          ...current.lexical_scoring.keyword_weights,
+          [term]: weight,
+        },
+      },
+    }))
+    setNewTerm("")
+  }
+
+  const handleUpdateWeight = (term: string, raw: string) => {
+    const weight = validateWeight(raw)
+    if (weight === null) return
+    mutateDraft((current) => ({
+      ...current,
+      lexical_scoring: {
+        ...current.lexical_scoring,
+        keyword_weights: {
+          ...current.lexical_scoring.keyword_weights,
+          [term]: weight,
+        },
+      },
+    }))
+  }
+
+  const handleRemoveWeight = (term: string) => {
+    mutateDraft((current) => {
+      const next = { ...current.lexical_scoring.keyword_weights }
+      delete next[term]
+      return {
+        ...current,
+        lexical_scoring: {
+          ...current.lexical_scoring,
+          keyword_weights: next,
+        },
+      }
+    })
+  }
+
+  const handleSave = async () => {
+    if (!trackId) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const payload: TrackScoringUpdateRequest = draft
+      const result = await updateTrackScoring(trackId, payload)
+      setDraft(toDraft(result.config))
+      setDirty(false)
+      toast.add({
+        title: `Pesos guardados (${result.recalculated_matches} ofertas recalculadas)`,
+        description: "La lista de ofertas ya quedó reordenada sin tocar evaluaciones IA.",
+        type: "success",
+      })
+      await onSaved()
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "No se pudieron guardar los cambios."
+      setSaveError(msg)
+      toast.add({ title: "Error al guardar", description: msg, type: "error" })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      {saveError && (
+        <Alert variant="destructive">
+          <AlertTitle>No se pudieron guardar los cambios</AlertTitle>
+          <AlertDescription>{saveError}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,1fr)]">
+        <Card>
+          <CardHeader className="border-b">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex flex-col gap-1">
+                <CardTitle>Palabras clave y pesos</CardTitle>
+                <CardDescription>
+                  Cada término suma o resta al puntaje léxico ($0) de{" "}
+                  <span className="font-medium text-foreground">{activeTrack.display_name}</span>.
+                  Las evaluaciones IA previas se conservan intactas.
+                </CardDescription>
+              </div>
+              <Badge variant={dirty ? "default" : "secondary"} className="font-mono">
+                {dirty ? "Sin guardar" : `${weightEntries.length} términos`}
+              </Badge>
+            </div>
+          </CardHeader>
+
+          <CardContent className="flex flex-col gap-4">
+            <FieldGroup className="gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_110px_auto] sm:items-end">
+                <Field data-invalid={Boolean(termError)}>
+                  <FieldLabel htmlFor="kw-term">Término</FieldLabel>
+                  <Input
+                    id="kw-term"
+                    value={newTerm}
+                    aria-invalid={Boolean(termError)}
+                    onChange={(event) => {
+                      setNewTerm(event.target.value)
+                      if (termError) setTermError(null)
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault()
+                        handleAddWeight()
+                      }
+                    }}
+                    placeholder="ej. python, sql, guardia nocturna"
+                  />
+                </Field>
+                <Field data-invalid={Boolean(termError)}>
+                  <FieldLabel htmlFor="kw-weight">Peso</FieldLabel>
+                  <Input
+                    id="kw-weight"
+                    type="number"
+                    min={-20}
+                    max={20}
+                    step={0.5}
+                    value={newWeight}
+                    aria-invalid={Boolean(termError)}
+                    onChange={(event) => {
+                      setNewWeight(event.target.value)
+                      if (termError) setTermError(null)
+                    }}
+                    className="font-mono"
+                  />
+                </Field>
+                <Button type="button" variant="secondary" onClick={handleAddWeight}>
+                  <PlusIcon data-icon="inline-start" />
+                  Agregar
+                </Button>
+              </div>
+
+              {termError && (
+                <p className="text-xs text-destructive" role="alert">
+                  {termError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">Presets rápidos:</span>
+                <ToggleGroup
+                  size="sm"
+                  variant="outline"
+                  spacing={0}
+                  aria-label="Presets de peso"
+                  value={[newWeight]}
+                  onValueChange={(next) => {
+                    if (next[0]) setNewWeight(next[0])
+                  }}
+                >
+                  {WEIGHT_PRESETS.map((preset) => (
+                    <ToggleGroupItem key={preset.value} value={preset.value}>
+                      {preset.label}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              </div>
+            </FieldGroup>
+
+            {weightEntries.length === 0 ? (
+              <Empty className="py-8">
+                <EmptyHeader>
+                  <EmptyTitle>Sin palabras ponderadas</EmptyTitle>
+                  <EmptyDescription>
+                    Agregá términos positivos para priorizar ofertas o negativos para bajar su
+                    posición sin descartarlas.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Término</TableHead>
+                    <TableHead>Impacto</TableHead>
+                    <TableHead className="w-28">Peso</TableHead>
+                    <TableHead className="w-12 text-right">
+                      <span className="sr-only">Quitar</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {weightEntries.map(([term, weight]) => (
+                    <TableRow key={term}>
+                      <TableCell className="font-medium text-foreground">{term}</TableCell>
+                      <TableCell>
+                        <Badge variant={weightBadgeVariant(weight)} className="font-mono">
+                          {weight < 0 ? "Penalización " : ""}
+                          {formatSignedWeight(weight)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min={-20}
+                          max={20}
+                          step={0.5}
+                          aria-label={`Peso de ${term}`}
+                          value={weight}
+                          onChange={(event) => handleUpdateWeight(term, event.target.value)}
+                          className="h-8 w-24 font-mono"
+                        />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`Eliminar ${term}`}
+                          onClick={() => handleRemoveWeight(term)}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+
+          <CardFooter className="justify-between gap-2 border-t">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={saving || !dirty}
+              onClick={() => void reloadScoring(activeTrack.track_id)}
+            >
+              <RefreshCwIcon data-icon="inline-start" />
+              Descartar cambios
+            </Button>
+            <Button type="button" disabled={saving} onClick={() => void handleSave()}>
+              {saving ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <SaveIcon data-icon="inline-start" />
+              )}
+              Guardar y recalcular ofertas
+            </Button>
+          </CardFooter>
+        </Card>
+
+        <div className="flex flex-col gap-5">
+          <Card>
+            <CardHeader className="border-b">
+              <CardTitle>Consultas y roles</CardTitle>
+              <CardDescription>
+                Términos que usan los conectores en cada búsqueda.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <FieldGroup className="gap-4">
+                <ChipListEditor
+                  id="search-queries-input"
+                  label="Consultas de búsqueda"
+                  description="Frases enviadas a cada portal habilitado."
+                  placeholder="ej. desarrollador backend"
+                  values={draft.search_queries}
+                  onChange={(next) => mutateDraft((cur) => ({ ...cur, search_queries: next }))}
+                />
+                <ChipListEditor
+                  id="target-roles-input"
+                  label="Roles objetivo"
+                  description="Puestos que reciben peso de rol si no están en la tabla."
+                  placeholder="ej. Backend Engineer"
+                  values={draft.target_roles}
+                  variant="outline"
+                  onChange={(next) => mutateDraft((cur) => ({ ...cur, target_roles: next }))}
+                />
+              </FieldGroup>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="border-b">
+              <CardTitle>Exclusiones, ubicación y umbral</CardTitle>
+              <CardDescription>
+                Reglas duras del prefiltro antes de evaluar con IA.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <FieldGroup className="gap-4">
+                <ChipListEditor
+                  id="dealbreakers-input"
+                  label="Dealbreakers (descarte inmediato)"
+                  description="Cualquier oferta que contenga estos términos queda excluida."
+                  placeholder="ej. ad honorem"
+                  values={draft.dealbreakers}
+                  variant="destructive"
+                  onChange={(next) => mutateDraft((cur) => ({ ...cur, dealbreakers: next }))}
+                />
+
+                <ChipListEditor
+                  id="locations-input"
+                  label="Ubicaciones preferidas"
+                  description="Si una oferta coincide o es remota, suma bonus de ubicación."
+                  placeholder="ej. Remoto"
+                  values={draft.locations}
+                  variant="outline"
+                  onChange={(next) => mutateDraft((cur) => ({ ...cur, locations: next }))}
+                />
+
+                <Field>
+                  <FieldLabel>Exigir ubicación coincidente</FieldLabel>
+                  <FieldDescription>
+                    Descarta ofertas presenciales fuera de tus ubicaciones (las remotas pasan).
+                  </FieldDescription>
+                  <ToggleGroup
+                    size="sm"
+                    variant="outline"
+                    spacing={0}
+                    aria-label="Exigir ubicación coincidente"
+                    value={[draft.lexical_scoring.enforce_locations ? "strict" : "flexible"]}
+                    onValueChange={(next) => {
+                      if (!next[0]) return
+                      mutateDraft((cur) => ({
+                        ...cur,
+                        lexical_scoring: {
+                          ...cur.lexical_scoring,
+                          enforce_locations: next[0] === "strict",
+                        },
+                      }))
+                    }}
+                  >
+                    <ToggleGroupItem value="flexible">Solo sumar bonus</ToggleGroupItem>
+                    <ToggleGroupItem value="strict">Filtrar fuera de zona</ToggleGroupItem>
+                  </ToggleGroup>
+                </Field>
+
+                <Field>
+                  <FieldLabel>Modo de keywords requeridas</FieldLabel>
+                  <ToggleGroup
+                    size="sm"
+                    variant="outline"
+                    spacing={0}
+                    aria-label="Modo de keywords requeridas"
+                    value={[draft.lexical_scoring.required_keywords_mode]}
+                    onValueChange={(next) => {
+                      const mode = next[0]
+                      if (mode === "all" || mode === "any") {
+                        mutateDraft((cur) => ({
+                          ...cur,
+                          lexical_scoring: {
+                            ...cur.lexical_scoring,
+                            required_keywords_mode: mode,
+                          },
+                        }))
+                      }
+                    }}
+                  >
+                    <ToggleGroupItem value="any">Al menos una</ToggleGroupItem>
+                    <ToggleGroupItem value="all">Todas</ToggleGroupItem>
+                  </ToggleGroup>
+                </Field>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <Field>
+                    <FieldLabel htmlFor="min-score-input">Puntaje mínimo</FieldLabel>
+                    <Input
+                      id="min-score-input"
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={draft.lexical_scoring.min_score}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        if (!Number.isFinite(val) || val < 0 || val > 100) return
+                        mutateDraft((cur) => ({
+                          ...cur,
+                          lexical_scoring: { ...cur.lexical_scoring, min_score: val },
+                        }))
+                      }}
+                      className="font-mono"
+                    />
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor="max-days-input">Días de frescura</FieldLabel>
+                    <Input
+                      id="max-days-input"
+                      type="number"
+                      min={1}
+                      max={365}
+                      step={1}
+                      value={draft.lexical_scoring.max_active_days}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        if (!Number.isFinite(val) || val < 1 || val > 365) return
+                        mutateDraft((cur) => ({
+                          ...cur,
+                          lexical_scoring: { ...cur.lexical_scoring, max_active_days: val },
+                        }))
+                      }}
+                      className="font-mono"
+                    />
+                  </Field>
+                </div>
+              </FieldGroup>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  )
+}

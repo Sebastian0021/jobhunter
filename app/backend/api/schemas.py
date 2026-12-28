@@ -11,6 +11,7 @@ from app.shared.contracts import (
     ApplicationStatus,
     CvSettings,
     LexicalMatchBreakdown,
+    LexicalScoringConfig,
     SalaryExpectation,
     ScoreGrade,
     ScraperRunStatus,
@@ -173,3 +174,30 @@ class ApplicationUpdateRequest(ApiModel):
     status: ApplicationStatus
     notes: str | None = None
     form_answers: dict[str, str] | None = None
+
+
+class TrackScoringConfigView(ApiModel):
+    track_id: TrackSlug
+    display_name: str
+    search_queries: list[str] = Field(default_factory=list)
+    target_roles: list[str] = Field(default_factory=list)
+    required_keywords: list[str] = Field(default_factory=list)
+    preferred_keywords: list[str] = Field(default_factory=list)
+    dealbreakers: list[str] = Field(default_factory=list)
+    locations: list[str] = Field(default_factory=list)
+    lexical_scoring: LexicalScoringConfig = Field(default_factory=LexicalScoringConfig)
+
+
+class TrackScoringUpdateRequest(ApiModel):
+    search_queries: list[str] = Field(default_factory=list)
+    target_roles: list[str] = Field(default_factory=list)
+    required_keywords: list[str] = Field(default_factory=list)
+    preferred_keywords: list[str] = Field(default_factory=list)
+    dealbreakers: list[str] = Field(default_factory=list)
+    locations: list[str] = Field(default_factory=list)
+    lexical_scoring: LexicalScoringConfig = Field(default_factory=LexicalScoringConfig)
+
+
+class TrackScoringUpdateResponse(ApiModel):
+    config: TrackScoringConfigView
+    recalculated_matches: int = Field(default=0, ge=0)

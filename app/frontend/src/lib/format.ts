@@ -98,3 +98,16 @@ export function statusBadgeVariant(
   if (status === "rejected") return "destructive"
   return "outline"
 }
+
+export function formatSignedWeight(weight: number): string {
+  const formatted = Number.isInteger(weight) ? String(weight) : weight.toFixed(1)
+  return weight > 0 ? `+${formatted}` : formatted
+}
+
+export function weightBadgeVariant(
+  weight: number
+): "default" | "secondary" | "destructive" {
+  if (weight < 0) return "destructive"
+  if (weight >= 5) return "default"
+  return "secondary"
+}

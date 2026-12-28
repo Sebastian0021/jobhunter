@@ -24,11 +24,15 @@ from app.backend.api.schemas import (
     QaViolationView,
     ScraperHealthResponse,
     TrackMatchView,
+    TrackScoringConfigView,
+    TrackScoringUpdateRequest,
+    TrackScoringUpdateResponse,
     TracksListResponse,
 )
 from app.backend.api.service import (
     get_job_detail,
     get_scraper_health,
+    get_track_scoring_config,
     get_verified_cv_pdf_path,
     list_applications,
     list_jobs,
@@ -36,11 +40,13 @@ from app.backend.api.service import (
     prepare_cv_for_job_and_track,
     run_batch_scoring,
     score_single_job_for_track,
+    update_track_scoring_config,
     upsert_application_for_job,
 )
 from app.backend.cv_engine.qa_cv_gate import CvHallucinationError
 from app.backend.cv_engine.rendercv_runner import RenderCvExecutionError
 from app.backend.llm.hermes_client import HermesClient, HermesExecutionError, LlmPolicyError
+from app.hermes.profiles import PiiViolationError
 from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle, load_runtime_bundle
 from app.shared.contracts import ApplicationStatus, ScoreGrade
 
@@ -55,6 +61,10 @@ def _http_errors() -> Iterator[None]:
         yield
     except (KeyError, FileNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PiiViolationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     except LlmPolicyError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (HermesExecutionError, RenderCvExecutionError) as exc:
@@ -128,6 +138,27 @@ def create_app(
     @fastapi_app.get("/api/tracks", response_model=TracksListResponse, tags=["tracks"])
     def api_list_tracks() -> TracksListResponse:
         return list_track_summaries(_bundle())
+
+    @fastapi_app.get(
+        "/api/tracks/{track_id}/scoring",
+        response_model=TrackScoringConfigView,
+        tags=["tracks"],
+    )
+    def api_get_track_scoring(track_id: str) -> TrackScoringConfigView:
+        with _http_errors():
+            return get_track_scoring_config(_bundle(), track_id=track_id)
+
+    @fastapi_app.put(
+        "/api/tracks/{track_id}/scoring",
+        response_model=TrackScoringUpdateResponse,
+        tags=["tracks"],
+    )
+    def api_update_track_scoring(
+        track_id: str,
+        payload: TrackScoringUpdateRequest,
+    ) -> TrackScoringUpdateResponse:
+        with _http_errors():
+            return update_track_scoring_config(_bundle(), track_id=track_id, update=payload)
 
     @fastapi_app.get("/api/jobs", response_model=JobsListResponse, tags=["jobs"])
     def api_list_jobs(
