@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.backend.ingestors import BaseIngestor, IngestorRegistry, default_registry
+from app.backend.observability.healthchecks import HealthchecksClient
 from app.backend.prefilter import evaluate_offer_for_track
 from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
 from app.shared.contracts import JobOffer, ScraperRunStatus, TrackProfile
@@ -253,6 +254,7 @@ def run_ingestion_pipeline(
     dry_run: bool = False,
     ingestors: list[BaseIngestor] | None = None,
     registry: IngestorRegistry | None = None,
+    healthchecks_client: HealthchecksClient | None = None,
 ) -> PipelineReport:
     """Run all enabled ingestors (outside DB transactions), deduplicate, and prefilter."""
     active_registry = registry or default_registry()
@@ -263,14 +265,23 @@ def run_ingestion_pipeline(
     )
     active_tracks = [t for t in bundle.tracks.values() if t.enabled]
 
-    conn: sqlite3.Connection | None = None
+    hc: HealthchecksClient | None = None
     if not dry_run:
-        conn = init_db(bundle.env.jobhunter_db_path)
-        sync_tracks_to_db(conn, bundle.tracks)
+        hc = (
+            healthchecks_client
+            if healthchecks_client is not None
+            else HealthchecksClient(bundle.env.healthchecks_ping_url)
+        )
+        hc.ping_start()
 
+    conn: sqlite3.Connection | None = None
     runs: list[IngestorRunSummary] = []
     dry_seen_hashes: set[str] = set()
     try:
+        if not dry_run:
+            conn = init_db(bundle.env.jobhunter_db_path)
+            sync_tracks_to_db(conn, bundle.tracks)
+
         for ingestor in resolved_ingestors:
             started_at = _utc_iso_now()
             offers: list[JobOffer] = []
@@ -304,15 +315,33 @@ def run_ingestion_pipeline(
                         error_message=error_message,
                     )
                 )
+    except BaseException as exc:
+        if hc is not None:
+            hc.ping_fail(f"pipeline_error={type(exc).__name__}")
+        raise
     finally:
         if conn is not None:
             conn.close()
 
-    return PipelineReport(
+    report = PipelineReport(
         dry_run=dry_run,
         tracks_active=len(active_tracks),
         runs=runs,
     )
+    if hc is not None:
+        failed_ids = [r.ingestor_id for r in runs if r.status == ScraperRunStatus.ERROR.value]
+        if failed_ids:
+            hc.ping_fail(
+                f"failed_ingestors={','.join(failed_ids)} "
+                f"fetched={report.total_fetched} new={report.total_new}"
+            )
+        else:
+            hc.ping_success(
+                f"tracks={report.tracks_active} "
+                f"fetched={report.total_fetched} new={report.total_new}"
+            )
+
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
