@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from app.hermes.manifest import (
     build_cron_manifest,
     build_telegram_gateway_config,
     inspect_setup_status,
+    probe_configured_models,
     sync_scripts_to_hermes_home,
     sync_skills_to_hermes_home,
 )
@@ -39,7 +41,7 @@ def test_all_production_skills_have_valid_yaml_frontmatter_and_no_forbidden_refs
         assert "agy " not in text.lower()
 
 
-def test_sync_skills_to_hermes_home_is_idempotent_in_symlink_and_copy_modes(
+def test_sync_skills_to_hermes_home_defaults_to_copy_and_is_idempotent(
     tmp_path: Path,
 ) -> None:
     hermes_home = tmp_path / "hermes-home"
@@ -52,13 +54,16 @@ def test_sync_skills_to_hermes_home_is_idempotent_in_symlink_and_copy_modes(
         assert installed.is_symlink()
         assert (installed / "SKILL.md").is_file()
 
-    copy_home = tmp_path / "hermes-copy"
-    copied = sync_skills_to_hermes_home(SKILLS_SRC, copy_home, mode="copy")
-    assert len(copied) == len(PRODUCTION_SKILLS)
+    # Default mode must be copy and replace pre-existing symlinks so Path.rglob discovers SKILL.md
+    replaced = sync_skills_to_hermes_home(SKILLS_SRC, hermes_home)
+    assert len(replaced) == len(PRODUCTION_SKILLS)
+    discovered = {p.parent.name for p in (hermes_home / "skills").rglob("SKILL.md")}
     for slug in PRODUCTION_SKILLS:
-        installed = copy_home / "skills" / f"{SKILL_PREFIX}{slug}"
+        name = f"{SKILL_PREFIX}{slug}"
+        installed = hermes_home / "skills" / name
         assert installed.is_dir() and not installed.is_symlink()
         assert (installed / "SKILL.md").is_file()
+        assert name in discovered
 
 
 def test_cron_manifest_and_gateway_config_respect_dynamic_opencode_go_models(
@@ -72,7 +77,7 @@ def test_cron_manifest_and_gateway_config_respect_dynamic_opencode_go_models(
                 extraction="glm-5.3",
                 scoring="glm-5.3",
                 tailoring="kimi-k3.1-pro",
-                optimizer="qwen3.8-max",
+                optimizer="kimi-k3",
                 telegram_chat="glm-5.3",
             ),
         )
@@ -95,32 +100,49 @@ def test_cron_manifest_and_gateway_config_respect_dynamic_opencode_go_models(
 
     assert manifest["model_provider"] == "opencode-go"
     assert manifest["model_routing"]["tailoring"]["model"] == "kimi-k3.1-pro"
-    assert manifest["model_routing"]["optimizer"]["model"] == "qwen3.8-max"
+    assert manifest["model_routing"]["optimizer"]["model"] == "kimi-k3"
     assert manifest["model_routing"]["scoring"]["model"] == "glm-5.3"
 
     jobs_by_id = {job["id"]: job for job in manifest["jobs"]}
+    for job in manifest["jobs"]:
+        argv = shlex.split(job["hermes_cli_command"])
+        assert argv[:3] == ["hermes", "cron", "create"]
+        assert argv[3] == job["schedule"]
+        assert "--schedule" not in argv
+        assert "--prompt" not in argv
+        assert "--skills" not in argv
+
+    ingest_argv = shlex.split(jobs_by_id["job-hunter-ingest"]["hermes_cli_command"])
     assert jobs_by_id["job-hunter-ingest"]["mode"] == "no-agent"
     assert jobs_by_id["job-hunter-ingest"]["no_agent"] is True
     assert jobs_by_id["job-hunter-ingest"]["token_cost"] == 0
     assert jobs_by_id["job-hunter-ingest"]["script"] == "job-hunter-ingest.sh"
-    assert "hermes cron create" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
-    assert "--no-agent" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
-    assert "--script job-hunter-ingest.sh" in jobs_by_id["job-hunter-ingest"]["hermes_cli_command"]
-    assert jobs_by_id["job-hunter-career-optimizer"]["model"] == "qwen3.8-max"
-    assert jobs_by_id["job-hunter-career-optimizer"]["skill"] == "job-hunter-career-optimizer"
-    assert (
-        "--skills job-hunter-career-optimizer"
-        in (jobs_by_id["job-hunter-career-optimizer"]["hermes_cli_command"])
-    )
+    assert "--no-agent" in ingest_argv
+    assert "--script" in ingest_argv
+    assert ingest_argv[ingest_argv.index("--script") + 1] == "job-hunter-ingest.sh"
+
+    digest_argv = shlex.split(jobs_by_id["job-hunter-daily-digest"]["hermes_cli_command"])
+    assert digest_argv[4] == jobs_by_id["job-hunter-daily-digest"]["prompt"]
+    assert digest_argv[digest_argv.index("--provider") + 1] == "opencode-go"
+    assert digest_argv[digest_argv.index("--model") + 1] == "glm-5.3"
+    assert digest_argv[digest_argv.index("--deliver") + 1] == "telegram"
+
+    opt_job = jobs_by_id["job-hunter-career-optimizer"]
+    opt_argv = shlex.split(opt_job["hermes_cli_command"])
+    assert opt_job["model"] == "kimi-k3"
+    assert opt_job["skill"] == "job-hunter-career-optimizer"
+    assert opt_argv[4] == opt_job["prompt"]
+    assert "--skill" in opt_argv
+    assert opt_argv[opt_argv.index("--skill") + 1] == "job-hunter-career-optimizer"
+    assert opt_argv[opt_argv.index("--model") + 1] == "kimi-k3"
+
+    backup_argv = shlex.split(jobs_by_id["job-hunter-db-backup"]["hermes_cli_command"])
     assert jobs_by_id["job-hunter-db-backup"]["mode"] == "no-agent"
     assert jobs_by_id["job-hunter-db-backup"]["no_agent"] is True
     assert jobs_by_id["job-hunter-db-backup"]["token_cost"] == 0
     assert jobs_by_id["job-hunter-db-backup"]["script"] == "job-hunter-db-backup.sh"
-    assert "--no-agent" in jobs_by_id["job-hunter-db-backup"]["hermes_cli_command"]
-    assert (
-        "--script job-hunter-db-backup.sh"
-        in jobs_by_id["job-hunter-db-backup"]["hermes_cli_command"]
-    )
+    assert "--no-agent" in backup_argv
+    assert backup_argv[backup_argv.index("--script") + 1] == "job-hunter-db-backup.sh"
 
     serialized = json.dumps(manifest)
     assert "secret-bot-token" not in serialized
@@ -153,13 +175,50 @@ def test_inspect_setup_status_and_cli_subcommands(
     hermes_home = tmp_path / "hermes-home"
 
     status = inspect_setup_status(env, pii, bundle, repo_root=REPO_ROOT, hermes_home=hermes_home)
+    # TELEGRAM_BOT_TOKEN lives in ~/.hermes/.env (Hermes gateway) and is NOT required here.
     assert status["missing_required_env"] == [
         "OPENCODE_GO_API_KEY",
-        "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_OWNER_USER_ID",
     ]
     assert status["tracks_count"] == 0
     assert status["next_step"] == "configure_missing_env"
+
+    # With OPENCODE_GO_API_KEY + TELEGRAM_OWNER_USER_ID set (and TELEGRAM_BOT_TOKEN empty),
+    # env check passes and next_step advances to sync_hermes_skills.
+    configured_env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=tmp_path / "data",
+        JOBHUNTER_CONFIG_PATH=tmp_path / "data" / "config.yaml",
+        JOBHUNTER_DB_PATH=tmp_path / "data" / "jobs.sqlite",
+        OPENCODE_GO_API_KEY="sk-live-test",
+        TELEGRAM_BOT_TOKEN="",
+        TELEGRAM_OWNER_USER_ID="123456789",
+    )
+    configured_bundle = load_runtime_bundle(configured_env)
+    status_no_bot_token = inspect_setup_status(
+        configured_env,
+        pii,
+        configured_bundle,
+        repo_root=REPO_ROOT,
+        hermes_home=hermes_home,
+    )
+    assert status_no_bot_token["missing_required_env"] == []
+    assert status_no_bot_token["next_step"] == "sync_hermes_skills"
+
+    # Symlinked skills are invisible to Hermes' Path.rglob("SKILL.md") and must be flagged.
+    sync_skills_to_hermes_home(SKILLS_SRC, hermes_home, mode="symlink")
+    sync_scripts_to_hermes_home(hermes_home, repo_root=REPO_ROOT)
+    status_symlink = inspect_setup_status(
+        configured_env,
+        pii,
+        configured_bundle,
+        repo_root=REPO_ROOT,
+        hermes_home=hermes_home,
+    )
+    assert status_symlink["skills_installed"] == []
+    assert len(status_symlink["skills_missing"]) == len(PRODUCTION_SKILLS)
+    assert status_symlink["skills_symlink_invisible"] == status_symlink["skills_missing"]
+    assert status_symlink["next_step"] == "sync_hermes_skills"
 
     rc_sync = hermes_cli_main(
         [
@@ -172,14 +231,25 @@ def test_inspect_setup_status_and_cli_subcommands(
     )
     assert rc_sync == 0
     for slug in PRODUCTION_SKILLS:
-        assert (hermes_home / "skills" / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
+        skill_dir = hermes_home / "skills" / f"{SKILL_PREFIX}{slug}"
+        assert skill_dir.is_dir() and not skill_dir.is_symlink()
+        assert (skill_dir / "SKILL.md").is_file()
     for script_name in CRON_SCRIPT_NAMES:
         script_path = hermes_home / "scripts" / script_name
         assert script_path.is_file()
         assert os.access(script_path, os.X_OK)
 
-    synced_scripts = sync_scripts_to_hermes_home(hermes_home, repo_root=REPO_ROOT)
-    assert len(synced_scripts) == len(CRON_SCRIPT_NAMES)
+    status_copied = inspect_setup_status(
+        configured_env,
+        pii,
+        configured_bundle,
+        repo_root=REPO_ROOT,
+        hermes_home=hermes_home,
+    )
+    assert len(status_copied["skills_installed"]) == len(PRODUCTION_SKILLS)
+    assert status_copied["skills_missing"] == []
+    assert status_copied["skills_symlink_invisible"] == []
+    assert status_copied["next_step"] in {"build_frontend", "run_telegram_onboarding"}
 
     rc_cron = hermes_cli_main(["--env-file", str(env_path), "render-crons"])
     assert rc_cron == 0
@@ -194,6 +264,84 @@ def test_inspect_setup_status_and_cli_subcommands(
         ]
     )
     assert rc_check == 0
+
+
+def test_probe_configured_models_and_anthropic_extra_hint(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "data" / "config.yaml"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg = AppYamlConfig(
+        hermes=HermesConfig(
+            provider="hermes",
+            model_provider="opencode-go",
+            models=HermesModelsConfig(
+                extraction="glm-5.3",
+                scoring="glm-5.3",
+                tailoring="kimi-k3.1-pro",
+                optimizer="qwen3.8-max",
+                telegram_chat="glm-5.3",
+            ),
+        )
+    )
+    cfg_path.write_text(yaml.safe_dump(cfg.model_dump(mode="json")), encoding="utf-8")
+
+    env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=tmp_path / "data",
+        JOBHUNTER_CONFIG_PATH=cfg_path,
+        JOBHUNTER_DB_PATH=tmp_path / "data" / "jobs.sqlite",
+        LLM_PROVIDER="hermes",
+        OPENCODE_GO_API_KEY="sk-probe-test",
+        TELEGRAM_OWNER_USER_ID="123456789",
+    )
+    pii = PiiSettings(_env_file=None)
+    bundle = load_runtime_bundle(env)
+    hermes_home = tmp_path / "hermes-home"
+    sync_skills_to_hermes_home(SKILLS_SRC, hermes_home)
+    sync_scripts_to_hermes_home(hermes_home, repo_root=REPO_ROOT)
+
+    probed_models: list[str] = []
+
+    def fake_runner(
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        timeout: int,
+        capture_output: bool,
+        text: bool,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        model_id = argv[argv.index("--model") + 1]
+        probed_models.append(model_id)
+        if model_id == "qwen3.8-max":
+            return subprocess.CompletedProcess(
+                args=argv,
+                returncode=1,
+                stdout="",
+                stderr="ImportError: The 'anthropic' package is required",
+            )
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="OK\n", stderr="")
+
+    preflight = probe_configured_models(env, bundle, runner=fake_runner)
+    assert probed_models == ["glm-5.3", "kimi-k3.1-pro", "qwen3.8-max"]
+    assert preflight["all_ok"] is False
+    by_model = {item["model"]: item for item in preflight["results"]}
+    assert by_model["glm-5.3"]["ok"] is True
+    assert by_model["kimi-k3.1-pro"]["ok"] is True
+    assert by_model["qwen3.8-max"]["ok"] is False
+    assert "anthropic" in by_model["qwen3.8-max"]["hint"]
+
+    status = inspect_setup_status(
+        env,
+        pii,
+        bundle,
+        repo_root=REPO_ROOT,
+        hermes_home=hermes_home,
+        probe_models=True,
+        runner=fake_runner,
+    )
+    assert status["models_requiring_anthropic_extra"] == ["qwen3.8-max"]
+    assert status["next_step"] == "fix_hermes_models"
+    assert status["model_preflight"]["all_ok"] is False
 
 
 def test_bootstrap_hermes_script_is_idempotent_in_isolated_env(tmp_path: Path) -> None:
@@ -228,8 +376,12 @@ def test_bootstrap_hermes_script_is_idempotent_in_isolated_env(tmp_path: Path) -
 
     assert (data_dir / "hermes" / "cron-manifest.json").is_file()
     assert (data_dir / "hermes" / "telegram-gateway.json").is_file()
+    discovered = {p.parent.name for p in (hermes_home / "skills").rglob("SKILL.md")}
     for slug in PRODUCTION_SKILLS:
-        assert (hermes_home / "skills" / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
+        skill_dir = hermes_home / "skills" / f"{SKILL_PREFIX}{slug}"
+        assert skill_dir.is_dir() and not skill_dir.is_symlink()
+        assert (skill_dir / "SKILL.md").is_file()
+        assert f"{SKILL_PREFIX}{slug}" in discovered
     for script_name in CRON_SCRIPT_NAMES:
         assert (hermes_home / "scripts" / script_name).is_file()
 
@@ -238,15 +390,20 @@ def test_install_agent_guide_covers_one_prompt_flow_and_safety_rules() -> None:
     guide = REPO_ROOT / "INSTALL_AGENT.md"
     assert guide.is_file()
     text = guide.read_text(encoding="utf-8")
+    assert "0.21.6" not in text
     for required_snippet in (
         "./scripts/init.sh",
         "./scripts/bootstrap-hermes.sh",
         "check-setup",
+        "--probe-models",
+        'hermes chat --provider opencode-go -m glm-5.3 --quiet -q "Responde solo: OK"',
         "OPENCODE_GO_API_KEY",
         "TELEGRAM_OWNER_USER_ID",
         "GATEWAY_ALLOW_ALL_USERS=false",
         "job-hunter-profile-onboarding",
         "opencode-go",
+        "kimi-k3",
+        "anthropic",
         "docker compose up -d --build",
         "http://job-hunter:8000/health/scrapers?strict=true",
         "HEALTHCHECKS_PING_URL",

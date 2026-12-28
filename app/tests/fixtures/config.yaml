@@ -20,7 +20,7 @@ hermes:
     extraction: "glm-5.3"
     scoring: "glm-5.3"
     tailoring: "kimi-k3.1-pro"
-    optimizer: "qwen3.8-max"
+    optimizer: "kimi-k3"
     telegram_chat: "glm-5.3"
 
 ingestors:

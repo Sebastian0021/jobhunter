@@ -164,12 +164,12 @@ def test_optimizer_uses_optimizer_model_role_and_strips_pii(
         "--provider",
         "opencode-go",
         "--model",
-        "qwen3.8-max",
+        "kimi-k3",
     ]
     assert "career-optimizer" in argv[8]
     assert "private@example.org" not in argv[8]
     assert "CANDIDATE_EMAIL" not in child_env
-    assert report.model_used == "qwen3.8-max"
+    assert report.model_used == "kimi-k3"
     assert len(report.proposals) == 1
     prop = report.proposals[0]
     assert prop.action_type == ProposalActionType.ADD_PREFERRED_KEYWORD

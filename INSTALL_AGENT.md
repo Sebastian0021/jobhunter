@@ -15,12 +15,19 @@
 
 ---
 
-## Paso 1 — Verificar herramientas base y clonar el repositorio
+## Paso 1 — Verificar herramientas base, prueba funcional de Hermes y clonar el repositorio
 
-Verifica que existan `git`, `uv` y `pnpm` (y opcionalmente `docker` + `docker compose` para Uptime Kuma v2 / contenedores). Si usás **OpenCode Go (`opencode-go`)**, asegurate de correr **Hermes Agent >= v0.21.6** (requerido para el header `x-opencode-session`).
+Verifica que existan `git`, `uv` y `pnpm` (y opcionalmente `docker` + `docker compose` para Uptime Kuma v2 / contenedores):
 
 ```bash
 command -v git uv pnpm
+```
+
+Si usás **OpenCode Go (`opencode-go`)**, validá con una **prueba funcional real** que tu instalación de Hermes responde correctamente (no compares números de versión, porque las tags de Hermes siguen fechas `vYYYY.M.D` y `update --check` en canal `stable` puede no reflejar commits de `main`):
+
+```bash
+hermes chat --provider opencode-go -m glm-5.3 --quiet -q "Responde solo: OK"
+# Resultado esperado: OK
 ```
 
 Clona el repositorio (o actualízalo si ya existe en el destino elegido):
@@ -45,7 +52,7 @@ Qué hace esto automáticamente:
 - Crea `.venv/` con `uv` e instala dependencias Python (incluyendo `rendercv[full]` y caché Typst 100% offline en `.venv/share/typst-cache/`).
 - Instala `app/frontend/node_modules/` con `pnpm` y compila el Dashboard Web en `app/frontend/dist/`.
 - Crea `.env` desde `.env.example` y `data/config.yaml` desde `app/examples/config.yaml.example` (solo si no existían).
-- Registra las 4 skills de producción en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*` y los 2 scripts *zero-token* en `${HERMES_HOME:-$HOME/.hermes}/scripts/job-hunter-{ingest,db-backup}.sh`:
+- Copia (modo `copy`, no symlinks, para que `Path.rglob("SKILL.md")` de Hermes las descubra) las 4 skills de producción en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*` y los 2 scripts *zero-token* en `${HERMES_HOME:-$HOME/.hermes}/scripts/job-hunter-{ingest,db-backup}.sh`:
   - `job-hunter-profile-onboarding`
   - `job-hunter-ats-scorer`
   - `job-hunter-cv-tailor-rendercv`
@@ -64,8 +71,14 @@ Ejecuta el diagnóstico (nunca imprime secretos ni PII):
 
 Revisa `missing_required_env`:
 - `OPENCODE_GO_API_KEY`: clave de la suscripción OpenCode Go.
-- `TELEGRAM_BOT_TOKEN`: token del bot creado en `@BotFather`.
 - `TELEGRAM_OWNER_USER_ID`: ID numérico de Telegram del propietario (nunca un `@username`).
+
+> **Nota sobre `TELEGRAM_BOT_TOKEN`:** el runtime de **job-hunter** no habla directamente con la API de Telegram, por lo que `TELEGRAM_BOT_TOKEN` **no** es requerido en el `.env` del repositorio (solo se configura en `${HERMES_HOME:-$HOME/.hermes}/.env` para el gateway de Hermes en el Paso 4).
+
+> **Nota sobre modelos de `opencode-go`:** el enrutamiento por defecto usa `glm-5.3`, `kimi-k3` (`optimizer`) y `kimi-k3.1-pro` (`tailoring`, que funciona directo vía `--model` aunque no aparezca en la lista curada de `/model`). Si el usuario elige `qwen3.8-max` o `minimax-m3`, Hermes los rutea por el SDK de Anthropic y requiere tener instalado el extra opcional `anthropic` en el entorno de Hermes. Podés verificar en vivo todos los modelos configurados en `data/config.yaml` con:
+> ```bash
+> .venv/bin/python -m app.hermes.cli check-setup --probe-models
+> ```
 
 Pide al usuario **únicamente** los valores que falten en `missing_required_env` (y pregúntale si desea cargar ahora los campos opcionales de `missing_optional_pii_env` para el encabezado de sus PDFs o `HEALTHCHECKS_PING_URL` para monitoreo *dead-man's switch* de la ingesta).
 
@@ -84,9 +97,9 @@ rm -f /tmp/jh_env.json
    ```bash
    .venv/bin/python -m app.hermes.cli gateway-config
    ```
-   Asegura en `${HERMES_HOME:-$HOME/.hermes}/.env` que:
+   Asegura en `${HERMES_HOME:-$HOME/.hermes}/.env` (archivo de entorno de Hermes, **no** el `.env` de este repo) que:
    - `OPENCODE_GO_API_KEY` apunte a la suscripción OpenCode Go.
-   - `TELEGRAM_BOT_TOKEN` coincida con el bot.
+   - `TELEGRAM_BOT_TOKEN` contenga el token del bot creado en `@BotFather` (usado por el gateway de Hermes).
    - `TELEGRAM_ALLOWED_USERS` contenga exclusivamente el valor numérico de `TELEGRAM_OWNER_USER_ID`.
    - `GATEWAY_ALLOW_ALL_USERS=false`.
 

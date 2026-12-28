@@ -5,9 +5,15 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
+from app.backend.llm.hermes_client import (
+    HermesClient,
+    SubprocessRunner,
+    build_sanitized_subprocess_env,
+)
 from app.hermes.guard import NUMERIC_TELEGRAM_ID_RE
 from app.hermes.profiles import atomic_write_text
 from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle
@@ -23,6 +29,7 @@ CRON_SCRIPT_NAMES: tuple[str, ...] = (
     "job-hunter-ingest.sh",
     "job-hunter-db-backup.sh",
 )
+ANTHROPIC_EXTRA_MODELS: frozenset[str] = frozenset({"qwen3.8-max", "minimax-m3"})
 SKILL_PREFIX = "job-hunter-"
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SKILLS_SRC = DEFAULT_REPO_ROOT / "app" / "skills"
@@ -68,9 +75,13 @@ def sync_skills_to_hermes_home(
     skills_src: Path,
     hermes_home: Path,
     *,
-    mode: Literal["symlink", "copy"] = "symlink",
+    mode: Literal["copy", "symlink"] = "copy",
 ) -> list[Path]:
-    """Idempotently register all job-hunter production skills in <hermes_home>/skills/."""
+    """Idempotently register all job-hunter production skills in <hermes_home>/skills/.
+
+    Defaults to ``copy`` because Hermes discovers skills with ``Path.rglob('SKILL.md')``
+    which does not descend into symlinked skill directories.
+    """
     target_root = hermes_home / "skills"
     target_root.mkdir(parents=True, exist_ok=True)
     installed: list[Path] = []
@@ -89,7 +100,7 @@ def sync_skills_to_hermes_home(
                 shutil.rmtree(dest)
             os.symlink(source_dir, dest)
         else:
-            if dest.is_symlink():
+            if dest.is_symlink() or dest.is_file():
                 dest.unlink()
             shutil.copytree(source_dir, dest, dirs_exist_ok=True)
         installed.append(dest)
@@ -177,8 +188,8 @@ def build_cron_manifest(
             "workdir": str(resolved_root),
             "command": ingest_cmd,
             "hermes_cli_command": (
-                f"hermes cron create --name job-hunter-ingest --no-agent "
-                f"--schedule {shlex.quote(ingest_schedule)} "
+                f"hermes cron create {shlex.quote(ingest_schedule)} "
+                f"--name job-hunter-ingest --no-agent "
                 f"--script {shlex.quote(ingest_script)} "
                 f"--deliver telegram"
             ),
@@ -201,12 +212,12 @@ def build_cron_manifest(
             "command": digest_cmd,
             "prompt": digest_prompt,
             "hermes_cli_command": (
-                f"hermes cron create --name job-hunter-daily-digest "
-                f"--schedule {shlex.quote(digest_schedule)} "
+                f"hermes cron create {shlex.quote(digest_schedule)} "
+                f"{shlex.quote(digest_prompt)} "
+                f"--name job-hunter-daily-digest "
                 f"--provider {shlex.quote(provider)} "
                 f"--model {shlex.quote(models.telegram_chat)} "
-                f"--deliver telegram "
-                f"--prompt {shlex.quote(digest_prompt)}"
+                f"--deliver telegram"
             ),
         },
         {
@@ -225,13 +236,13 @@ def build_cron_manifest(
             "command": optimizer_cmd,
             "prompt": optimizer_prompt,
             "hermes_cli_command": (
-                f"hermes cron create --name job-hunter-career-optimizer "
-                f"--schedule {shlex.quote(optimizer_schedule)} "
+                f"hermes cron create {shlex.quote(optimizer_schedule)} "
+                f"{shlex.quote(optimizer_prompt)} "
+                f"--name job-hunter-career-optimizer "
                 f"--provider {shlex.quote(provider)} "
                 f"--model {shlex.quote(models.optimizer)} "
-                f"--skills {shlex.quote(f'{SKILL_PREFIX}career-optimizer')} "
-                f"--deliver telegram "
-                f"--prompt {shlex.quote(optimizer_prompt)}"
+                f"--skill {shlex.quote(f'{SKILL_PREFIX}career-optimizer')} "
+                f"--deliver telegram"
             ),
         },
         {
@@ -249,8 +260,8 @@ def build_cron_manifest(
             "workdir": str(resolved_root),
             "command": backup_cmd,
             "hermes_cli_command": (
-                f"hermes cron create --name job-hunter-db-backup --no-agent "
-                f"--schedule {shlex.quote(backup_schedule)} "
+                f"hermes cron create {shlex.quote(backup_schedule)} "
+                f"--name job-hunter-db-backup --no-agent "
                 f"--script {shlex.quote(backup_script)} "
                 f"--deliver local"
             ),
@@ -288,6 +299,96 @@ def build_telegram_gateway_config(bundle: RuntimeBundle) -> dict[str, Any]:
     }
 
 
+def probe_configured_models(
+    env: EnvSettings,
+    bundle: RuntimeBundle,
+    *,
+    runner: SubprocessRunner | None = None,
+    timeout_seconds: int = 45,
+) -> dict[str, Any]:
+    """Run a live 'Responde solo: OK' preflight against each unique configured Hermes model."""
+    if env.llm_provider == "mock" or bundle.config.hermes.provider == "mock":
+        return {
+            "provider": "mock",
+            "skipped": True,
+            "all_ok": True,
+            "results": [],
+        }
+
+    hermes_bin = env.hermes_bin.strip() or "hermes"
+    HermesClient._assert_allowed_binary(hermes_bin)
+    exec_runner: SubprocessRunner = runner or subprocess.run
+    provider = bundle.config.hermes.model_provider
+    models = bundle.config.hermes.models
+
+    roles_by_model: dict[str, list[str]] = {}
+    for role in ModelTaskRole:
+        model_id = models.for_role(role)
+        roles_by_model.setdefault(model_id, []).append(role.value)
+
+    child_env = build_sanitized_subprocess_env(opencode_go_api_key=env.opencode_go_api_key)
+    results: list[dict[str, Any]] = []
+    for model_id, roles in roles_by_model.items():
+        argv = [
+            hermes_bin,
+            "chat",
+            "--provider",
+            provider,
+            "--model",
+            model_id,
+            "--quiet",
+            "-q",
+            "Responde solo: OK",
+        ]
+        ok = False
+        error: str | None = None
+        hint: str | None = None
+        try:
+            completed = exec_runner(
+                argv,
+                env=child_env,
+                timeout=timeout_seconds,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            error = f"Timed out after {timeout_seconds}s"
+        except OSError as exc:
+            error = f"Failed to execute {hermes_bin!r}: {exc}"
+        else:
+            stdout_clean = (completed.stdout or "").strip()
+            stderr_clean = (completed.stderr or "").strip()
+            if completed.returncode == 0 and "ok" in stdout_clean.lower():
+                ok = True
+            else:
+                detail = (stderr_clean or stdout_clean or f"exit {completed.returncode}")[:300]
+                error = detail
+                if "anthropic" in detail.lower() or model_id in ANTHROPIC_EXTRA_MODELS:
+                    hint = (
+                        "Instalá el extra opcional 'anthropic' en el entorno de Hermes o "
+                        "cambiá este rol a 'kimi-k3' o 'glm-5.3' en data/config.yaml."
+                    )
+
+        entry: dict[str, Any] = {
+            "model": model_id,
+            "roles": roles,
+            "ok": ok,
+        }
+        if error is not None:
+            entry["error"] = error
+        if hint is not None:
+            entry["hint"] = hint
+        results.append(entry)
+
+    return {
+        "provider": provider,
+        "skipped": False,
+        "all_ok": all(item["ok"] for item in results),
+        "results": results,
+    }
+
+
 def inspect_setup_status(
     env: EnvSettings,
     pii: PiiSettings,
@@ -295,13 +396,13 @@ def inspect_setup_status(
     *,
     repo_root: Path = DEFAULT_REPO_ROOT,
     hermes_home: Path | None = None,
+    probe_models: bool = False,
+    runner: SubprocessRunner | None = None,
 ) -> dict[str, Any]:
     """Inspect installation readiness without ever printing secret or PII values."""
     missing_required: list[str] = []
     if env.llm_provider != "mock" and not env.opencode_go_api_key.strip():
         missing_required.append("OPENCODE_GO_API_KEY")
-    if not env.telegram_bot_token.strip():
-        missing_required.append("TELEGRAM_BOT_TOKEN")
     owner_id = env.telegram_owner_user_id.strip()
     if not owner_id or not NUMERIC_TELEGRAM_ID_RE.match(owner_id):
         missing_required.append("TELEGRAM_OWNER_USER_ID")
@@ -318,19 +419,35 @@ def inspect_setup_status(
 
     resolved_hermes = hermes_home or (Path.home() / ".hermes")
     skills_dir = resolved_hermes / "skills"
-    installed_skills = [
-        f"{SKILL_PREFIX}{slug}"
-        for slug in PRODUCTION_SKILLS
-        if (skills_dir / f"{SKILL_PREFIX}{slug}" / "SKILL.md").is_file()
-    ]
-    missing_skills = [
-        f"{SKILL_PREFIX}{slug}"
-        for slug in PRODUCTION_SKILLS
-        if f"{SKILL_PREFIX}{slug}" not in installed_skills
+    rglob_discovered: set[str] = set()
+    if skills_dir.is_dir():
+        resolved_skills_dir = skills_dir.resolve()
+        # Mirrors Hermes Agent discovery: Path.rglob("SKILL.md") does not follow dir symlinks.
+        rglob_discovered = {
+            skill_md.parent.name
+            for skill_md in resolved_skills_dir.rglob("SKILL.md")
+            if skill_md.parent.parent == resolved_skills_dir and skill_md.is_file()
+        }
+
+    expected_skills = [f"{SKILL_PREFIX}{slug}" for slug in PRODUCTION_SKILLS]
+    installed_skills = [name for name in expected_skills if name in rglob_discovered]
+    missing_skills = [name for name in expected_skills if name not in rglob_discovered]
+    symlink_invisible_skills = [
+        name
+        for name in missing_skills
+        if (skills_dir / name).is_symlink() and (skills_dir / name / "SKILL.md").is_file()
     ]
     scripts_dir = resolved_hermes / "scripts"
     installed_scripts = [name for name in CRON_SCRIPT_NAMES if (scripts_dir / name).is_file()]
     missing_scripts = [name for name in CRON_SCRIPT_NAMES if name not in installed_scripts]
+
+    configured_models = {
+        role.value: bundle.config.hermes.models.for_role(role) for role in ModelTaskRole
+    }
+    models_requiring_anthropic_extra = sorted(
+        {m for m in configured_models.values() if m in ANTHROPIC_EXTRA_MODELS}
+    )
+    model_preflight = probe_configured_models(env, bundle, runner=runner) if probe_models else None
 
     frontend_dist_built = (repo_root / "app" / "frontend" / "dist" / "index.html").is_file()
     config_exists = env.jobhunter_config_path.is_file()
@@ -342,6 +459,8 @@ def inspect_setup_status(
         next_step = "configure_missing_env"
     elif missing_skills or missing_scripts:
         next_step = "sync_hermes_skills"
+    elif model_preflight is not None and not model_preflight["all_ok"]:
+        next_step = "fix_hermes_models"
     elif not frontend_dist_built:
         next_step = "build_frontend"
     elif active_tracks_count == 0 or not facts_exists:
@@ -349,7 +468,7 @@ def inspect_setup_status(
     else:
         next_step = "ready"
 
-    return {
+    result: dict[str, Any] = {
         "missing_required_env": missing_required,
         "missing_optional_pii_env": missing_pii,
         "config_exists": config_exists,
@@ -359,10 +478,15 @@ def inspect_setup_status(
         "frontend_dist_built": frontend_dist_built,
         "skills_installed": installed_skills,
         "skills_missing": missing_skills,
+        "skills_symlink_invisible": symlink_invisible_skills,
         "cron_scripts_installed": installed_scripts,
         "cron_scripts_missing": missing_scripts,
+        "models_requiring_anthropic_extra": models_requiring_anthropic_extra,
         "next_step": next_step,
     }
+    if model_preflight is not None:
+        result["model_preflight"] = model_preflight
+    return result
 
 
 def write_manifest_files(

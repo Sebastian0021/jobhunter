@@ -146,7 +146,7 @@ def test_hermes_models_defaults_match_opencode_go_mvp() -> None:
     assert models.extraction == "glm-5.3"
     assert models.scoring == "glm-5.3"
     assert models.tailoring == "kimi-k3.1-pro"
-    assert models.optimizer == "qwen3.8-max"
+    assert models.optimizer == "kimi-k3"
     assert models.telegram_chat == "glm-5.3"
 
 

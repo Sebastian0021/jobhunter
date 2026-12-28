@@ -166,13 +166,13 @@ def test_save_track_blocks_pii_and_save_config_blocks_fast_model(tmp_path: Path)
                 "extraction": "glm-5.3",
                 "scoring": "glm-5.3",
                 "tailoring": "kimi-k3.1-pro",
-                "optimizer": "qwen3.8-max",
+                "optimizer": "kimi-k3",
                 "telegram_chat": "glm-5.3",
             },
         },
     }
     saved_cfg = save_app_config_yaml(good_cfg, config_path)
-    assert saved_cfg.hermes.models.optimizer == "qwen3.8-max"
+    assert saved_cfg.hermes.models.optimizer == "kimi-k3"
     assert load_app_config(config_path) == saved_cfg
 
 

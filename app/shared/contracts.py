@@ -282,7 +282,7 @@ class HermesModelsConfig(StrictModel):
     extraction: str = "glm-5.3"
     scoring: str = "glm-5.3"
     tailoring: str = "kimi-k3.1-pro"
-    optimizer: str = "qwen3.8-max"
+    optimizer: str = "kimi-k3"
     telegram_chat: str = "glm-5.3"
 
     @field_validator("extraction", "scoring", "tailoring", "optimizer", "telegram_chat")

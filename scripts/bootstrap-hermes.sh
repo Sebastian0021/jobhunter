@@ -12,7 +12,7 @@ cd "$REPO_ROOT"
 
 HERMES_HOME_DIR="${HERMES_HOME:-$HOME/.hermes}"
 DASHBOARD_URL="${JOBHUNTER_DASHBOARD_URL:-http://localhost:8000}"
-SKILL_MODE="symlink"
+SKILL_MODE="copy"
 SKIP_FRONTEND_BUILD=0
 APPLY_CRONS=0
 USE_DOCKER=0
@@ -26,6 +26,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --copy-skills)
       SKILL_MODE="copy"
+      shift
+      ;;
+    --symlink-skills)
+      SKILL_MODE="symlink"
       shift
       ;;
     --skip-frontend-build)
@@ -50,7 +54,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     *)
-      echo "Uso: $0 [--copy-skills] [--skip-frontend-build] [--apply-crons] [--docker] [--dashboard-url URL] [--hermes-home DIR]" >&2
+      echo "Uso: $0 [--copy-skills|--symlink-skills] [--skip-frontend-build] [--apply-crons] [--docker] [--dashboard-url URL] [--hermes-home DIR]" >&2
       exit 1
       ;;
   esac
@@ -94,10 +98,13 @@ if [[ "$APPLY_CRONS" -eq 1 ]]; then
     echo "[bootstrap-hermes] Registrando crons en ${HERMES_BIN:-hermes}..."
     "$PYTHON_BIN" -m app.hermes.cli "${ENV_FILE_ARGS[@]}" render-crons --dashboard-url "$DASHBOARD_URL" \
       | "$PYTHON_BIN" -c '
-import json, shlex, subprocess, sys
+import json, os, shlex, subprocess, sys
+hermes_bin = os.environ.get("HERMES_BIN", "hermes")
 manifest = json.load(sys.stdin)
 for job in manifest["jobs"]:
     cmd = shlex.split(job["hermes_cli_command"])
+    if cmd and cmd[0] == "hermes":
+        cmd[0] = hermes_bin
     print("[bootstrap-hermes] ->", job["id"])
     subprocess.run(cmd, check=True)
 '

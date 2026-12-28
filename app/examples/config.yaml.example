@@ -21,12 +21,14 @@ hermes:
   provider: "hermes" # "hermes" | "mock"
   model_provider: "opencode-go"
   timeout_seconds: 180
-  # Modelos incluidos en la suscripción OpenCode Go (prohibidas variantes Fast)
+  # Modelos incluidos en la suscripción OpenCode Go (prohibidas variantes Fast).
+  # Nota: qwen3.8-max y minimax-m3 requieren el paquete opcional `anthropic` instalado en Hermes.
+  # kimi-k3.1-pro funciona directo vía --model aunque no aparezca en la lista curada de /model.
   models:
     extraction: "glm-5.3"
     scoring: "glm-5.3"
     tailoring: "kimi-k3.1-pro"
-    optimizer: "qwen3.8-max"
+    optimizer: "kimi-k3"
     telegram_chat: "glm-5.3"
 
 ingestors:

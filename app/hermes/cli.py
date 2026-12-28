@@ -289,6 +289,7 @@ def _cmd_check_setup(args: argparse.Namespace, env: EnvSettings, bundle: Runtime
         bundle,
         repo_root=DEFAULT_REPO_ROOT,
         hermes_home=args.hermes_home,
+        probe_models=args.probe_models,
     )
     print(json.dumps(status, ensure_ascii=False, indent=2))
     return 0
@@ -356,9 +357,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_env.add_argument("--actor-user-id", default=None)
     p_env.add_argument("--require-owner", action="store_true")
 
-    p_sync = sub.add_parser("sync-skills", help="Install/link production skills into HERMES_HOME.")
+    p_sync = sub.add_parser("sync-skills", help="Install production skills into HERMES_HOME.")
     p_sync.add_argument("--hermes-home", type=Path, default=None)
-    p_sync.add_argument("--mode", choices=("symlink", "copy"), default="symlink")
+    p_sync.add_argument("--mode", choices=("copy", "symlink"), default="copy")
 
     p_crons = sub.add_parser("render-crons", help="Render opencode-go cron manifest from config.")
     p_crons.add_argument("--dashboard-url", type=str, default="http://localhost:8000")
@@ -370,6 +371,11 @@ def build_parser() -> argparse.ArgumentParser:
         "check-setup", help="Inspect setup readiness without printing secrets."
     )
     p_check.add_argument("--hermes-home", type=Path, default=None)
+    p_check.add_argument(
+        "--probe-models",
+        action="store_true",
+        help="Run a live 'Responde solo: OK' probe against each configured Hermes model.",
+    )
 
     p_backup = sub.add_parser(
         "backup-db", help="Run a WAL-safe online SQLite backup with integrity check and rotation."

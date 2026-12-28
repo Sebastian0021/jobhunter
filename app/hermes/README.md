@@ -37,7 +37,10 @@ Este módulo implementa el plano conversacional y de automatización de **job-hu
 | `extraction` | Limpieza y normalización auxiliar | `glm-5.3` |
 | `scoring` | Evaluación ATS (`ats-scorer`) | `glm-5.3` |
 | `tailoring` | Adaptación CV (`cv-tailor-rendercv`) | `kimi-k3.1-pro` |
-| `optimizer` | Análisis semanal (`career-optimizer`) | `qwen3.8-max` |
+| `optimizer` | Análisis semanal (`career-optimizer`) | `kimi-k3` |
 | `telegram_chat` | Conversación y onboarding en Telegram | `glm-5.3` |
 
-> Prohibidas variantes `Fast` de modelos y cualquier invocación de `agy` CLI.
+> - Prohibidas variantes `Fast` de modelos y cualquier invocación de `agy` CLI.
+> - `qwen3.8-max` y `minimax-m3` se rutean por el SDK de Anthropic en Hermes y requieren tener instalado el paquete opcional `anthropic` en el entorno de Hermes; por defecto se usa `kimi-k3` para `optimizer`.
+> - `kimi-k3.1-pro` funciona directo vía `--model` sobre `opencode-go` aunque no figure en la lista curada de `/model`.
+> - Podés verificar en vivo todos los modelos configurados con `.venv/bin/python -m app.hermes.cli check-setup --probe-models`.
