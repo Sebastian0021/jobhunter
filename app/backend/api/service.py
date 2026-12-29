@@ -269,6 +269,7 @@ def list_track_summaries(bundle: RuntimeBundle) -> TracksListResponse:
     if not bundle.tracks:
         return TracksListResponse(tracks=[])
 
+    user_id = bundle.user.user_id
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         match_counts = {
@@ -283,14 +284,18 @@ def list_track_summaries(bundle: RuntimeBundle) -> TracksListResponse:
                         CASE WHEN prefilter_passed = 1 AND scored_at IS NULL THEN 1 ELSE 0 END
                     ) AS pending_count
                 FROM job_matches
+                WHERE user_id = ?
                 GROUP BY track_id;
-                """
+                """,
+                (user_id,),
             ).fetchall()
         }
         app_counts = {
             str(row["track_id"]): int(row["apps_count"])
             for row in conn.execute(
-                "SELECT track_id, COUNT(*) AS apps_count FROM applications GROUP BY track_id;"
+                "SELECT track_id, COUNT(*) AS apps_count FROM applications "
+                "WHERE user_id = ? GROUP BY track_id;",
+                (user_id,),
             ).fetchall()
         }
     finally:
@@ -378,16 +383,19 @@ def list_jobs(
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
 
+    user_id = bundle.user.user_id
     where_clauses: list[str] = []
     params: list[Any] = []
 
     if track_id is not None:
         joins = """
             FROM jobs AS j
-            JOIN job_matches AS jm ON jm.job_id = j.id AND jm.track_id = ?
-            LEFT JOIN applications AS a ON a.job_id = j.id AND a.track_id = jm.track_id
+            JOIN job_matches AS jm
+                ON jm.job_id = j.id AND jm.user_id = ? AND jm.track_id = ?
+            LEFT JOIN applications AS a
+                ON a.job_id = j.id AND a.user_id = jm.user_id AND a.track_id = jm.track_id
         """
-        params.append(track_id)
+        params.extend([user_id, track_id])
         if prefilter_only:
             where_clauses.append("jm.prefilter_passed = 1")
         if grade is not None:
@@ -466,16 +474,23 @@ def get_job_detail(
             msg = f"Job id {job_id} not found"
             raise KeyError(msg)
 
-        match_sql = f"SELECT {_MATCH_SELECT_COLUMNS} FROM job_matches AS jm WHERE jm.job_id = ?"
-        match_params: list[Any] = [job_id]
+        user_id = bundle.user.user_id
+        match_sql = (
+            f"SELECT {_MATCH_SELECT_COLUMNS} FROM job_matches AS jm "
+            "WHERE jm.job_id = ? AND jm.user_id = ?"
+        )
+        match_params: list[Any] = [job_id, user_id]
         if track_id is not None:
             match_sql += " AND jm.track_id = ?"
             match_params.append(track_id)
         match_sql += " ORDER BY jm.track_id ASC;"
         match_rows = conn.execute(match_sql, tuple(match_params)).fetchall()
 
-        app_sql = f"SELECT {_APP_SELECT_COLUMNS} FROM applications AS a WHERE a.job_id = ?"
-        app_params: list[Any] = [job_id]
+        app_sql = (
+            f"SELECT {_APP_SELECT_COLUMNS} FROM applications AS a "
+            "WHERE a.job_id = ? AND a.user_id = ?"
+        )
+        app_params: list[Any] = [job_id, user_id]
         if track_id is not None:
             app_sql += " AND a.track_id = ?"
             app_params.append(track_id)
@@ -518,8 +533,9 @@ def list_applications(
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
 
-    where_clauses: list[str] = []
-    params: list[Any] = []
+    user_id = bundle.user.user_id
+    where_clauses: list[str] = ["a.user_id = ?"]
+    params: list[Any] = [user_id]
     if track_id is not None:
         where_clauses.append("a.track_id = ?")
         params.append(track_id)
@@ -535,7 +551,8 @@ def list_applications(
             SELECT {_JOB_SELECT_COLUMNS}, {_MATCH_SELECT_COLUMNS}, {_APP_SELECT_COLUMNS}
             FROM applications AS a
             JOIN jobs AS j ON j.id = a.job_id
-            LEFT JOIN job_matches AS jm ON jm.job_id = a.job_id AND jm.track_id = a.track_id
+            LEFT JOIN job_matches AS jm
+                ON jm.job_id = a.job_id AND jm.user_id = a.user_id AND jm.track_id = a.track_id
             {where_sql}
             ORDER BY a.updated_at DESC, a.id DESC;
             """,
@@ -581,9 +598,10 @@ def score_single_job_for_track(
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
 
+    user_id = bundle.user.user_id
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
-        sync_tracks_to_db(conn, bundle.tracks)
+        sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
         job_row = conn.execute(
             """
             SELECT source_id, external_id, dedup_hash, title, company, url,
@@ -598,8 +616,9 @@ def score_single_job_for_track(
             msg = f"Job id {job_id} not found"
             raise KeyError(msg)
         existing_match = conn.execute(
-            "SELECT prefilter_passed FROM job_matches WHERE job_id = ? AND track_id = ?;",
-            (job_id, track_id),
+            "SELECT prefilter_passed FROM job_matches "
+            "WHERE user_id = ? AND job_id = ? AND track_id = ?;",
+            (user_id, job_id, track_id),
         ).fetchone()
         offer = row_to_job_offer(job_row)
         prefilter_passed = (
@@ -631,11 +650,11 @@ def score_single_job_for_track(
             conn.execute(
                 """
                 INSERT INTO job_matches (
-                    job_id, track_id, prefilter_passed, score_grade, score_numeric,
+                    user_id, job_id, track_id, prefilter_passed, score_grade, score_numeric,
                     ats_keywords_matched_json, ats_keywords_missing_json, rationale, scored_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(job_id, track_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, job_id, track_id) DO UPDATE SET
                     score_grade = excluded.score_grade,
                     score_numeric = excluded.score_numeric,
                     ats_keywords_matched_json = excluded.ats_keywords_matched_json,
@@ -644,6 +663,7 @@ def score_single_job_for_track(
                     scored_at = excluded.scored_at;
                 """,
                 (
+                    user_id,
                     job_id,
                     track_id,
                     1 if prefilter_passed else 0,
@@ -657,8 +677,8 @@ def score_single_job_for_track(
             )
         saved_row = conn.execute(
             f"SELECT {_MATCH_SELECT_COLUMNS} FROM job_matches AS jm "
-            "WHERE jm.job_id = ? AND jm.track_id = ?;",
-            (job_id, track_id),
+            "WHERE jm.user_id = ? AND jm.job_id = ? AND jm.track_id = ?;",
+            (user_id, job_id, track_id),
         ).fetchone()
     finally:
         conn.close()
@@ -679,7 +699,7 @@ def run_batch_scoring(
     """Sync dynamic tracks and score pending prefiltered offers via Hermes outside DB tx."""
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
-        sync_tracks_to_db(conn, bundle.tracks)
+        sync_tracks_to_db(conn, bundle.tracks, user_id=bundle.user.user_id)
     finally:
         conn.close()
 
@@ -706,9 +726,10 @@ def prepare_cv_for_job_and_track(
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
 
+    user_id = bundle.user.user_id
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
-        sync_tracks_to_db(conn, bundle.tracks)
+        sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
         job_row = conn.execute(
             """
             SELECT source_id, external_id, dedup_hash, title, company, url,
@@ -743,8 +764,8 @@ def prepare_cv_for_job_and_track(
     try:
         app_row = conn.execute(
             f"SELECT {_APP_SELECT_COLUMNS} FROM applications AS a "
-            "WHERE a.job_id = ? AND a.track_id = ?;",
-            (job_id, track_id),
+            "WHERE a.user_id = ? AND a.job_id = ? AND a.track_id = ?;",
+            (user_id, job_id, track_id),
         ).fetchone()
     finally:
         conn.close()
@@ -784,8 +805,9 @@ def get_verified_cv_pdf_path(
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         row = conn.execute(
-            "SELECT cv_pdf_path FROM applications WHERE job_id = ? AND track_id = ?;",
-            (job_id, track_id),
+            "SELECT cv_pdf_path FROM applications "
+            "WHERE user_id = ? AND job_id = ? AND track_id = ?;",
+            (bundle.user.user_id, job_id, track_id),
         ).fetchone()
     finally:
         conn.close()
@@ -814,10 +836,11 @@ def upsert_application_for_job(
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
 
+    user_id = bundle.user.user_id
     now = _utc_iso_now()
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
-        sync_tracks_to_db(conn, bundle.tracks)
+        sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
         job_exists = conn.execute("SELECT 1 FROM jobs WHERE id = ?;", (job_id,)).fetchone()
         if job_exists is None:
             msg = f"Job id {job_id} not found"
@@ -828,9 +851,9 @@ def upsert_application_for_job(
                 """
                 SELECT cv_pdf_path, form_answers_json, notes, applied_at
                 FROM applications
-                WHERE job_id = ? AND track_id = ?;
+                WHERE user_id = ? AND job_id = ? AND track_id = ?;
                 """,
-                (job_id, track_id),
+                (user_id, job_id, track_id),
             ).fetchone()
 
             cv_pdf_path = existing["cv_pdf_path"] if existing is not None else None
@@ -865,11 +888,11 @@ def upsert_application_for_job(
             conn.execute(
                 """
                 INSERT INTO applications (
-                    job_id, track_id, status, cv_pdf_path, form_answers_json,
+                    user_id, job_id, track_id, status, cv_pdf_path, form_answers_json,
                     notes, applied_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(job_id, track_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, job_id, track_id) DO UPDATE SET
                     status = excluded.status,
                     cv_pdf_path = excluded.cv_pdf_path,
                     form_answers_json = excluded.form_answers_json,
@@ -878,6 +901,7 @@ def upsert_application_for_job(
                     updated_at = excluded.updated_at;
                 """,
                 (
+                    user_id,
                     job_id,
                     track_id,
                     update.status.value,
@@ -894,10 +918,11 @@ def upsert_application_for_job(
             SELECT {_JOB_SELECT_COLUMNS}, {_MATCH_SELECT_COLUMNS}, {_APP_SELECT_COLUMNS}
             FROM applications AS a
             JOIN jobs AS j ON j.id = a.job_id
-            LEFT JOIN job_matches AS jm ON jm.job_id = a.job_id AND jm.track_id = a.track_id
-            WHERE a.job_id = ? AND a.track_id = ?;
+            LEFT JOIN job_matches AS jm
+                ON jm.job_id = a.job_id AND jm.user_id = a.user_id AND jm.track_id = a.track_id
+            WHERE a.user_id = ? AND a.job_id = ? AND a.track_id = ?;
             """,
-            (job_id, track_id),
+            (user_id, job_id, track_id),
         ).fetchone()
     finally:
         conn.close()
@@ -989,8 +1014,9 @@ def update_track_scoring_config(
     )
     saved_profile, _ = save_track_profile_yaml(
         merged_profile.model_dump(mode="json"),
-        Path(bundle.config.app.tracks_dir),
+        bundle.resolved_tracks_dir,
         db_path=bundle.env.jobhunter_db_path,
+        user_id=bundle.user.user_id,
     )
     updated_bundle = replace(
         bundle,

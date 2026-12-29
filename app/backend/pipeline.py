@@ -14,8 +14,8 @@ from pathlib import Path
 from app.backend.ingestors import BaseIngestor, IngestorRegistry, default_registry
 from app.backend.observability.healthchecks import HealthchecksClient
 from app.backend.prefilter import PrefilterResult, evaluate_offer_for_track
-from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
-from app.shared.contracts import JobOffer, ScraperRunStatus, TrackProfile, WorkMode
+from app.shared.config import DEFAULT_USER_ID, EnvSettings, RuntimeBundle, load_runtime_bundle
+from app.shared.contracts import JobOffer, ScraperRunStatus, TrackProfile, UserProfile, WorkMode
 from app.shared.db import init_db, write_transaction
 
 
@@ -58,28 +58,73 @@ class PipelineReport:
         return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
-def sync_tracks_to_db(conn: sqlite3.Connection, tracks: dict[str, TrackProfile]) -> int:
-    """Upsert metadata of 0..N dynamic tracks into SQLite for FK integrity."""
+def sync_user_to_db(conn: sqlite3.Connection, user: UserProfile) -> None:
+    """Upsert user metadata into SQLite for multi-user FK integrity."""
+    now = _utc_iso_now()
+    with write_transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO users (
+                user_id, display_name, cv_enabled, default_max_active_days, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                cv_enabled = excluded.cv_enabled,
+                default_max_active_days = excluded.default_max_active_days,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                user.user_id,
+                user.display_name,
+                1 if user.cv_enabled else 0,
+                user.default_max_active_days,
+                now,
+            ),
+        )
+
+
+def sync_tracks_to_db(
+    conn: sqlite3.Connection,
+    tracks: dict[str, TrackProfile],
+    *,
+    user_id: str = DEFAULT_USER_ID,
+) -> int:
+    """Upsert metadata of 0..N dynamic tracks for a user into SQLite for FK integrity."""
     if not tracks:
         return 0
     now = _utc_iso_now()
     with write_transaction(conn):
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users (
+                user_id, display_name, cv_enabled, default_max_active_days, updated_at
+            )
+            VALUES (?, ?, 1, 14, ?);
+            """,
+            (user_id, user_id, now),
+        )
         for track in tracks.values():
             config_hash = hashlib.sha256(track.model_dump_json().encode("utf-8")).hexdigest()[:16]
             conn.execute(
                 """
-                INSERT INTO tracks (track_id, display_name, enabled, config_hash, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(track_id) DO UPDATE SET
+                INSERT INTO tracks (
+                    user_id, track_id, display_name, enabled, is_default, config_hash, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, track_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     enabled = excluded.enabled,
+                    is_default = excluded.is_default,
                     config_hash = excluded.config_hash,
                     updated_at = excluded.updated_at;
                 """,
                 (
+                    user_id,
                     track.track_id,
                     track.display_name or track.track_id,
                     1 if track.enabled else 0,
+                    1 if track.is_default else 0,
                     config_hash,
                     now,
                 ),
@@ -101,6 +146,7 @@ def _upsert_job_match(
     job_id: int,
     offer: JobOffer,
     track: TrackProfile,
+    user_id: str = DEFAULT_USER_ID,
     now_utc: datetime | None = None,
 ) -> PrefilterResult:
     """Evaluate and upsert lexical score/breakdown without overwriting LLM evaluation columns."""
@@ -108,11 +154,11 @@ def _upsert_job_match(
     conn.execute(
         """
         INSERT INTO job_matches (
-            job_id, track_id, prefilter_passed, lexical_score, lexical_breakdown_json,
+            user_id, job_id, track_id, prefilter_passed, lexical_score, lexical_breakdown_json,
             ats_keywords_matched_json, ats_keywords_missing_json, rationale
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(job_id, track_id) DO UPDATE SET
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, job_id, track_id) DO UPDATE SET
             prefilter_passed = excluded.prefilter_passed,
             lexical_score = excluded.lexical_score,
             lexical_breakdown_json = excluded.lexical_breakdown_json,
@@ -130,6 +176,7 @@ def _upsert_job_match(
             END;
         """,
         (
+            user_id,
             job_id,
             track.track_id,
             1 if result.passed else 0,
@@ -162,10 +209,12 @@ def recalculate_lexical_scores(
     if not target_tracks:
         return 0
 
+    user_id = bundle.user.user_id
     conn = init_db(bundle.env.jobhunter_db_path)
     updated = 0
     try:
-        sync_tracks_to_db(conn, bundle.tracks)
+        sync_user_to_db(conn, bundle.user)
+        sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
         for track in target_tracks:
             rows = conn.execute(
                 """
@@ -186,9 +235,9 @@ def recalculate_lexical_scores(
                     j.published_at
                 FROM job_matches AS jm
                 JOIN jobs AS j ON j.id = jm.job_id
-                WHERE jm.track_id = ?;
+                WHERE jm.user_id = ? AND jm.track_id = ?;
                 """,
-                (track.track_id,),
+                (user_id, track.track_id),
             ).fetchall()
             if not rows:
                 continue
@@ -215,6 +264,7 @@ def recalculate_lexical_scores(
                         job_id=int(row["job_id"]),
                         offer=offer,
                         track=track,
+                        user_id=user_id,
                         now_utc=now_utc,
                     )
                     updated += 1
@@ -232,6 +282,7 @@ def _persist_ingestor_batch(
     offers: list[JobOffer],
     active_tracks: list[TrackProfile],
     error_message: str | None,
+    user_id: str = DEFAULT_USER_ID,
 ) -> IngestorRunSummary:
     if error_message is not None:
         status = ScraperRunStatus.ERROR
@@ -239,11 +290,11 @@ def _persist_ingestor_batch(
             conn.execute(
                 """
                 INSERT INTO scraper_runs
-                    (ingestor_id, status, started_at, finished_at, items_fetched,
+                    (user_id, ingestor_id, status, started_at, finished_at, items_fetched,
                      items_new, error_message)
-                VALUES (?, ?, ?, ?, 0, 0, ?);
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?);
                 """,
-                (ingestor_id, status.value, started_at, finished_at, error_message),
+                (user_id, ingestor_id, status.value, started_at, finished_at, error_message),
             )
         return IngestorRunSummary(
             ingestor_id=ingestor_id,
@@ -304,6 +355,7 @@ def _persist_ingestor_batch(
                     job_id=job_id,
                     offer=offer,
                     track=track,
+                    user_id=user_id,
                 )
                 if result.passed:
                     prefilter_passed += 1
@@ -312,10 +364,10 @@ def _persist_ingestor_batch(
         conn.execute(
             """
             INSERT INTO scraper_runs
-                (ingestor_id, status, started_at, finished_at, items_fetched, items_new)
-            VALUES (?, ?, ?, ?, ?, ?);
+                (user_id, ingestor_id, status, started_at, finished_at, items_fetched, items_new)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
-            (ingestor_id, status.value, started_at, finished_at, len(offers), items_new),
+            (user_id, ingestor_id, status.value, started_at, finished_at, len(offers), items_new),
         )
 
     return IngestorRunSummary(
@@ -393,13 +445,15 @@ def run_ingestion_pipeline(
         )
         hc.ping_start()
 
+    user_id = bundle.user.user_id
     conn: sqlite3.Connection | None = None
     runs: list[IngestorRunSummary] = []
     dry_seen_hashes: set[str] = set()
     try:
         if not dry_run:
             conn = init_db(bundle.env.jobhunter_db_path)
-            sync_tracks_to_db(conn, bundle.tracks)
+            sync_user_to_db(conn, bundle.user)
+            sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
 
         for ingestor in resolved_ingestors:
             started_at = _utc_iso_now()
@@ -433,6 +487,7 @@ def run_ingestion_pipeline(
                         offers=offers,
                         active_tracks=active_tracks,
                         error_message=error_message,
+                        user_id=user_id,
                     )
                 )
     except BaseException as exc:

@@ -80,8 +80,16 @@ class ModelTaskRole(StrEnum):
 
 
 # ---------------------------------------------------------------------------
-# Dynamic multi-profile (1..N) search tracks
+# Dynamic multi-user (0..N) & multi-profile (1..N) search tracks
 # ---------------------------------------------------------------------------
+
+
+class UserProfile(StrictModel):
+    schema_version: Literal[1] = 1
+    user_id: TrackSlug
+    display_name: str = Field(min_length=1)
+    cv_enabled: bool = True
+    default_max_active_days: int = Field(default=14, ge=1, le=365)
 
 
 class SalaryExpectation(StrictModel):

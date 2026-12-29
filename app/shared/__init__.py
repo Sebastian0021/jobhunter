@@ -1,13 +1,19 @@
 """Shared contracts, configuration, and persistence utilities for job-hunter."""
 
 from app.shared.config import (
+    DEFAULT_USER_ID,
     EnvSettings,
     PiiSettings,
     RuntimeBundle,
+    UserRuntimeBundle,
+    list_user_profiles,
     load_app_config,
     load_master_facts,
+    load_pii_for_user,
     load_runtime_bundle,
     load_tracks,
+    load_user_bundle,
+    load_user_profile,
 )
 from app.shared.contracts import (
     ApplicationRecord,
@@ -47,12 +53,14 @@ from app.shared.contracts import (
     TailoredSkillGroup,
     TailoredTextClaim,
     TrackProfile,
+    UserProfile,
     UtcExclusionWindow,
     WorkMode,
 )
 from app.shared.db import apply_migrations, connect_db, init_db, write_transaction
 
 __all__ = [
+    "DEFAULT_USER_ID",
     "AppSettingsYaml",
     "AppYamlConfig",
     "ApplicationRecord",
@@ -93,14 +101,20 @@ __all__ = [
     "TailoredSkillGroup",
     "TailoredTextClaim",
     "TrackProfile",
+    "UserProfile",
+    "UserRuntimeBundle",
     "UtcExclusionWindow",
     "WorkMode",
     "apply_migrations",
     "connect_db",
     "init_db",
+    "list_user_profiles",
     "load_app_config",
     "load_master_facts",
+    "load_pii_for_user",
     "load_runtime_bundle",
     "load_tracks",
+    "load_user_bundle",
+    "load_user_profile",
     "write_transaction",
 ]
