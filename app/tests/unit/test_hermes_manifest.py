@@ -487,3 +487,76 @@ def test_skills_reflect_hybrid_search_engine_and_unified_weights() -> None:
     optimizer = (SKILLS_SRC / "career-optimizer" / "SKILL.md").read_text(encoding="utf-8")
     for snippet in ("search_queries", "keyword_weights", "lexical_scoring"):
         assert snippet in optimizer, f"career-optimizer SKILL.md missing {snippet!r}"
+
+
+def test_task8_user_yaml_example_and_unified_skills_v1_v2() -> None:
+    from app.shared.contracts import UserProfile
+
+    # user.yaml.example exists, validates strictly against UserProfile, and has no real PII/names
+    user_example_path = REPO_ROOT / "app" / "examples" / "profiles" / "user.yaml.example"
+    assert user_example_path.is_file(), "Missing app/examples/profiles/user.yaml.example"
+    raw_user = yaml.safe_load(user_example_path.read_text(encoding="utf-8"))
+    user_profile = UserProfile.model_validate(raw_user)
+    assert user_profile.default_max_active_days >= 1
+
+    # example-track.yaml.example reflects Phase 7 fields
+    track_path = (
+        REPO_ROOT / "app" / "examples" / "profiles" / "tracks" / "example-track.yaml.example"
+    )
+    raw_track = yaml.safe_load(track_path.read_text(encoding="utf-8"))
+    assert "is_default" in raw_track
+    assert "cv_enabled" in raw_track
+    assert "experience_level" in raw_track
+    assert "max_years_experience" in raw_track["lexical_scoring"]
+    assert "enforce_max_active_days" in raw_track["lexical_scoring"]
+    assert "apply_experience_filter_by_source" in raw_track["lexical_scoring"]
+    TrackProfile.model_validate(raw_track)
+
+    # job-hunter-ops skill exists with valid frontmatter and safe v1 protocol
+    ops_path = SKILLS_SRC / "job-hunter-ops" / "SKILL.md"
+    assert ops_path.is_file(), "Missing app/skills/job-hunter-ops/SKILL.md"
+    ops_text = ops_path.read_text(encoding="utf-8")
+    assert ops_text.startswith("---\n")
+    parts = ops_text.split("---\n", 2)
+    assert len(parts) == 3
+    ops_meta = yaml.safe_load(parts[1])
+    assert ops_meta["name"] == "job-hunter-ops"
+    assert isinstance(ops_meta["description"], str) and len(ops_meta["description"]) >= 20
+    assert "agy " not in ops_text.lower()
+    for snippet in (
+        "top",
+        "stats",
+        "ingest",
+        "apply",
+        "reject",
+        "clean",
+        "--user",
+        "link",
+        "SQL",
+        "confirmación",
+    ):
+        assert snippet.lower() in ops_text.lower(), f"job-hunter-ops SKILL.md missing {snippet!r}"
+    # Privacy: no hardcoded personal names in versioned skill
+    for forbidden_name in ("sebastián", "sebastian", "carlos", "carlitos"):
+        assert forbidden_name not in ops_text.lower(), (
+            f"job-hunter-ops SKILL.md must not hardcode real name {forbidden_name!r}"
+        )
+
+    # profile-onboarding covers multi-user YAML interview in 3-4 rounds and cv_enabled
+    onboarding = (SKILLS_SRC / "profile-onboarding" / "SKILL.md").read_text(encoding="utf-8")
+    for snippet in ("data/users/", "user create", "cv_enabled", "experience_level", "--user"):
+        assert snippet in onboarding, f"profile-onboarding SKILL.md missing {snippet!r}"
+
+    # ats-scorer is optional / on-demand (not mandatory for daily ranking)
+    ats_scorer = (SKILLS_SRC / "ats-scorer" / "SKILL.md").read_text(encoding="utf-8")
+    assert "opcional" in ats_scorer.lower() or "bajo demanda" in ats_scorer.lower()
+
+    # career-optimizer aligned with --user, max_active_days, experience_level
+    optimizer = (SKILLS_SRC / "career-optimizer" / "SKILL.md").read_text(encoding="utf-8")
+    for snippet in ("--user", "max_active_days", "experience_level"):
+        assert snippet in optimizer, f"career-optimizer SKILL.md missing {snippet!r}"
+
+    # skills README documents job-hunter-ops and YAML multi-user layout
+    skills_readme = (SKILLS_SRC / "README.md").read_text(encoding="utf-8")
+    assert "job-hunter-ops" in skills_readme
+    assert "data/users/" in skills_readme
