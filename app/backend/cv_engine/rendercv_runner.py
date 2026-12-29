@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -118,78 +119,45 @@ _SPANISH_SECTION_TITLES: dict[str, str] = {
     "languages": "Idiomas",
 }
 
-_COMPACT_DESIGN_PRESETS: dict[int, dict[str, Any]] = {
-    1: {
-        "page": {
-            "top_margin": "0.45in",
-            "bottom_margin": "0.45in",
-            "left_margin": "0.5in",
-            "right_margin": "0.5in",
-            "show_footer": False,
-            "show_top_note": False,
-        },
-        "typography": {
-            "line_spacing": "0.45em",
-            "font_size": {
-                "body": "9pt",
-                "name": "22pt",
-                "headline": "9pt",
-                "connections": "8.5pt",
-                "section_titles": "1.2em",
-            },
-        },
-        "header": {
-            "space_below_name": "0.3cm",
-            "space_below_headline": "0.2cm",
-            "space_below_connections": "0.3cm",
-        },
-        "section_titles": {
-            "space_above": "0.3cm",
-            "space_below": "0.15cm",
-        },
-        "sections": {
-            "space_between_regular_entries": "0.6em",
-            "space_between_text_based_entries": "0.15em",
+_DEFAULT_THEME = "engineeringresumes"
+_DEGREE_COLUMN_THEMES = frozenset({"classic", "harvard"})
+_MAX_DEGREE_COLUMN_CHARS = 6
+
+# Gentle compaction preset: preserves readable typography (>= 9.5pt) and clean margins (>= 0.5in).
+# We intentionally never crush body text down to 8pt; if a CV still spans 2+ pages after a gentle
+# fit, keeping clean multi-page pagination is strictly preferable to breaking layout readability.
+_GENTLE_COMPACT_PRESET: dict[str, Any] = {
+    "page": {
+        "top_margin": "0.5in",
+        "bottom_margin": "0.5in",
+        "left_margin": "0.55in",
+        "right_margin": "0.55in",
+        "show_footer": False,
+        "show_top_note": False,
+    },
+    "typography": {
+        "line_spacing": "0.55em",
+        "font_size": {
+            "body": "9.5pt",
+            "name": "24pt",
+            "headline": "9.5pt",
+            "connections": "9pt",
+            "section_titles": "1.25em",
         },
     },
-    2: {
-        "page": {
-            "top_margin": "0.3in",
-            "bottom_margin": "0.3in",
-            "left_margin": "0.4in",
-            "right_margin": "0.4in",
-            "show_footer": False,
-            "show_top_note": False,
-        },
-        "typography": {
-            "line_spacing": "0.35em",
-            "font_size": {
-                "body": "8pt",
-                "name": "18pt",
-                "headline": "8.5pt",
-                "connections": "8pt",
-                "section_titles": "1.1em",
-            },
-        },
-        "header": {
-            "space_below_name": "0.2cm",
-            "space_below_headline": "0.15cm",
-            "space_below_connections": "0.2cm",
-        },
-        "section_titles": {
-            "space_above": "0.2cm",
-            "space_below": "0.1cm",
-        },
-        "sections": {
-            "space_between_regular_entries": "0.35em",
-            "space_between_text_based_entries": "0.1em",
-        },
-        "entries": {
-            "highlights": {
-                "space_above": "0cm",
-                "space_between_items": "0cm",
-            },
-        },
+    "header": {
+        "space_below_name": "0.35cm",
+        "space_below_headline": "0.2cm",
+        "space_below_connections": "0.35cm",
+    },
+    "section_titles": {
+        "space_above": "0.35cm",
+        "space_below": "0.2cm",
+    },
+    "sections": {
+        "space_between_regular_entries": "0.75em",
+        "space_between_text_based_entries": "0.2em",
+        "show_time_spans_in": [],
     },
 }
 
@@ -271,11 +239,42 @@ def normalize_rendercv_locale(raw_locale: str) -> str | None:
 
 def resolve_rendercv_theme(raw_theme: str) -> str:
     """Validate and return a built-in RenderCV v2 theme name."""
-    cleaned = raw_theme.strip().lower() or "classic"
+    cleaned = raw_theme.strip().lower() or _DEFAULT_THEME
     if cleaned not in _VALID_THEMES:
         msg = f"Unsupported RenderCV theme {raw_theme!r}. Supported: {sorted(_VALID_THEMES)}."
         raise RenderCvExecutionError(msg)
     return cleaned
+
+
+def _fold_accents_lower(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).strip().lower()
+
+
+def _format_education_entry(edu: Any) -> dict[str, Any]:
+    """Build a RenderCV EducationEntry dict without repeating degree/area or breaking columns."""
+    clean_degree = edu.degree.strip()
+    clean_area = edu.area.strip()
+    e_entry: dict[str, Any] = {"institution": edu.institution}
+
+    if not clean_area:
+        e_entry["area"] = clean_degree
+    else:
+        norm_deg = _fold_accents_lower(clean_degree)
+        norm_area = _fold_accents_lower(clean_area)
+        if not norm_deg or norm_deg == norm_area or norm_deg in norm_area:
+            e_entry["area"] = clean_area
+        elif norm_area in norm_deg:
+            e_entry["area"] = clean_degree
+        else:
+            e_entry["degree"] = clean_degree
+            e_entry["area"] = clean_area
+
+    if edu.start_date.strip():
+        e_entry["start_date"] = edu.start_date.strip()
+    if edu.end_date.strip():
+        e_entry["end_date"] = edu.end_date.strip()
+    return e_entry
 
 
 def _format_certification_bullet(item: TailoredCertificationItem) -> str:
@@ -532,20 +531,9 @@ def build_rendercv_yaml_dict(
             proj_entries.append(p_entry)
         sections[_section_title("projects", resolved_locale)] = proj_entries
 
+    edu_entries: list[dict[str, Any]] = []
     if draft.education:
-        edu_entries: list[dict[str, Any]] = []
-        for edu in draft.education:
-            e_entry: dict[str, Any] = {
-                "institution": edu.institution,
-                "degree": edu.degree,
-            }
-            if edu.area.strip():
-                e_entry["area"] = edu.area.strip()
-            if edu.start_date.strip():
-                e_entry["start_date"] = edu.start_date.strip()
-            if edu.end_date.strip():
-                e_entry["end_date"] = edu.end_date.strip()
-            edu_entries.append(e_entry)
+        edu_entries = [_format_education_entry(edu) for edu in draft.education]
         sections[_section_title("education", resolved_locale)] = edu_entries
 
     skill_lines = [
@@ -583,18 +571,35 @@ def build_rendercv_yaml_dict(
     if all_custom_connections:
         cv_block["custom_connections"] = all_custom_connections
 
+    resolved_theme = resolve_rendercv_theme(track.cv_settings.theme)
     design_block: dict[str, Any] = {
-        "theme": resolve_rendercv_theme(track.cv_settings.theme),
+        "theme": resolved_theme,
         "links": {"underline": bool(track.cv_settings.underline_links)},
+        "page": {
+            "show_footer": False,
+            "show_top_note": False,
+        },
+        "sections": {
+            "show_time_spans_in": [],
+        },
     }
+    if resolved_theme in _DEGREE_COLUMN_THEMES and (
+        not edu_entries
+        or any(
+            not str(entry.get("degree", "")).strip()
+            or len(str(entry.get("degree", "")).strip()) > _MAX_DEGREE_COLUMN_CHARS
+            for entry in edu_entries
+        )
+    ):
+        design_block["templates"] = {
+            "education_entry": {
+                "degree_column": None,
+                "main_column": "**INSTITUTION**, DEGREE_WITH_AREA -- LOCATION\nSUMMARY\nHIGHLIGHTS",
+            }
+        }
     if compact_level > 0:
-        preset = _COMPACT_DESIGN_PRESETS[2 if compact_level >= 2 else 1]
-        for key, value in preset.items():
+        for key, value in _GENTLE_COMPACT_PRESET.items():
             design_block[key] = dict(value) if isinstance(value, dict) else value
-    if resolved_locale == "spanish":
-        sec_cfg = dict(design_block.get("sections", {}))
-        sec_cfg["show_time_spans_in"] = [_section_title("experience", resolved_locale)]
-        design_block["sections"] = sec_cfg
 
     payload: dict[str, Any] = {
         "cv": cv_block,
@@ -756,7 +761,7 @@ def render_validated_cv_pdf(
     final_compact_level = 0
     page_count = 1
     final_pdf_bytes = b""
-    for compact_level in (0, 1, 2):
+    for compact_level in (0, 1):
         final_compact_level = compact_level
         yaml_dict = build_rendercv_yaml_dict(
             draft,

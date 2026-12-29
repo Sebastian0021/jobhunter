@@ -964,3 +964,182 @@ def test_rendercv_runner_cli_loads_contact_via_user_id_and_autodetect(
     assert isinstance(derived_contact, UserContactProfile)
     assert derived_contact.full_name == "Derived User B"
     assert derived_contact.email == "derived.b@example.org"
+
+
+def test_education_deduplicates_redundant_area_and_degree() -> None:
+    track = _make_spanish_track(max_pages=1)
+    draft = TailoredCvDraft(
+        track_id=track.track_id,
+        headline="Backend Developer",
+        education=[
+            TailoredEducationItem(
+                evidence_id="EVIDENCE:EDU-01",
+                institution="UBA (FIUBA)",
+                degree="Ingeniería Informática",
+                area="Ingeniería Informática",
+                start_date="2024-01",
+                end_date="present",
+            ),
+            TailoredEducationItem(
+                evidence_id="EVIDENCE:EDU-02",
+                institution="Escuela Técnica Otto Krause",
+                degree="Técnico en Electrónica",
+                area="Electrónica",
+                start_date="2017-01",
+                end_date="2022-01",
+            ),
+            TailoredEducationItem(
+                evidence_id="EVIDENCE:EDU-03",
+                institution="Universidad Nacional",
+                degree="Licenciatura",
+                area="Ciencias de la Computación",
+                start_date="2018-03",
+                end_date="2023-12",
+            ),
+        ],
+    )
+    yaml_dict = build_rendercv_yaml_dict(draft, track, target_language="es")
+    edu_entries = yaml_dict["cv"]["sections"]["Educación"]
+    assert edu_entries[0] == {
+        "institution": "UBA (FIUBA)",
+        "area": "Ingeniería Informática",
+        "start_date": "2024-01",
+        "end_date": "present",
+    }
+    assert edu_entries[1] == {
+        "institution": "Escuela Técnica Otto Krause",
+        "area": "Técnico en Electrónica",
+        "start_date": "2017-01",
+        "end_date": "2022-01",
+    }
+    assert edu_entries[2]["degree"] == "Licenciatura"
+    assert edu_entries[2]["area"] == "Ciencias de la Computación"
+    RenderCVModel.model_validate(yaml_dict)
+
+
+def test_all_rendercv_themes_produce_stable_readable_layout_without_broken_degree_column() -> None:
+    from rendercv.schema.models.design.built_in_design import available_themes
+
+    draft = TailoredCvDraft(
+        track_id="backend-cloud",
+        headline="Desarrollador Backend",
+        summary=[TailoredTextClaim(evidence_id="EVIDENCE:SUM-01", text="Resumen profesional.")],
+        education=[
+            TailoredEducationItem(
+                evidence_id="EVIDENCE:EDU-01",
+                institution="Universidad Nacional",
+                degree="Licenciatura",
+                area="Ciencias de la Computación",
+                start_date="2018-03",
+                end_date="2023-12",
+            )
+        ],
+    )
+    for theme in available_themes:
+        base_track = _make_spanish_track(max_pages=1)
+        track = base_track.model_copy(
+            update={"cv_settings": base_track.cv_settings.model_copy(update={"theme": theme})}
+        )
+        for compact_level in (0, 1):
+            yaml_dict = build_rendercv_yaml_dict(
+                draft,
+                track,
+                target_language="es",
+                compact_level=compact_level,
+            )
+            validated = RenderCVModel.model_validate(yaml_dict)
+            assert validated.design.page.show_top_note is False
+            assert validated.design.page.show_footer is False
+            assert validated.design.sections.show_time_spans_in == []
+            assert validated.design.templates.education_entry.degree_column is None
+            body_pt = float(str(validated.design.typography.font_size.body).removesuffix("pt"))
+            assert body_pt >= 9.5, (
+                f"Theme {theme} level {compact_level} crushed body to {body_pt}pt"
+            )
+
+
+def test_very_long_cv_prefers_clean_multipage_over_crushed_8pt_font(tmp_path: Path) -> None:
+    experiences = [
+        ExperienceEntry(
+            evidence_id=f"EVIDENCE:EXP-{idx:02d}",
+            organization=f"Empresa Tecnológica {idx} S.A.",
+            role="Ingeniero de Software Backend Senior",
+            start_date=f"20{10 + idx:02d}-01",
+            end_date=f"20{11 + idx:02d}-12",
+            location="Buenos Aires, Argentina",
+            tags=["tech"],
+            highlights=[
+                ExperienceHighlight(
+                    evidence_id=f"EVIDENCE:EXP-{idx:02d}-H{h}",
+                    text=(
+                        f"Diseñó y operó microservicios críticos de alta disponibilidad "
+                        f"mejorando la latencia p95 en {20 + idx + h}% sobre PostgreSQL, "
+                        f"Docker, colas distribuidas y pipelines automatizados de observabilidad."
+                    ),
+                    metrics=[f"{20 + idx + h}%", "p95"],
+                )
+                for h in range(1, 6)
+            ],
+        )
+        for idx in range(1, 11)
+    ]
+    long_facts = MasterFacts(
+        summary_facts=[
+            SummaryFact(
+                evidence_id="EVIDENCE:SUM-01",
+                statement="Ingeniero backend con amplia experiencia en sistemas distribuidos.",
+                tags=["tech"],
+            )
+        ],
+        experience=experiences,
+        education=[
+            EducationEntry(
+                evidence_id="EVIDENCE:EDU-01",
+                institution="Universidad de Buenos Aires",
+                degree="Ingeniería Informática",
+                area="Ingeniería Informática",
+                start_date="2015-03",
+                end_date="2020-12",
+                tags=["tech"],
+            )
+        ],
+    )
+    track = _make_spanish_track(max_pages=1).model_copy(
+        update={
+            "cv_settings": CvSettings(
+                locale="es",
+                theme="engineeringresumes",
+                max_pages=1,
+                evidence_tags=["tech"],
+            )
+        }
+    )
+    client = HermesClient(config=HermesConfig(provider="mock"))
+    offer = JobOffer(
+        source_id="public-json-api",
+        external_id="long-cv-job",
+        dedup_hash=compute_dedup_hash("public-json-api", "Backend", "Acme", "https://acme.test/1"),
+        title="Backend Engineer",
+        company="Acme",
+        url="https://acme.test/1",
+        description_raw="Python SQL Docker",
+    )
+    draft = client.tailor_cv(offer, track, long_facts, target_language="es")
+    pdf_out = tmp_path / "long_clean.pdf"
+    audit_yaml = tmp_path / "long_clean_audit.yaml"
+
+    artifact = render_validated_cv_pdf(
+        draft,
+        master_facts=long_facts,
+        track=track,
+        output_pdf_path=pdf_out,
+        target_language="es",
+        yaml_audit_path=audit_yaml,
+    )
+    assert pdf_out.is_file()
+    assert pdf_out.read_bytes()[:5] == b"%PDF-"
+    assert artifact.page_count >= 2
+    assert count_pdf_pages(pdf_out) == artifact.page_count
+    audit_text = audit_yaml.read_text(encoding="utf-8")
+    assert "8pt" not in audit_text
+    assert "9.5pt" in audit_text
