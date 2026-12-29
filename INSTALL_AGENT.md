@@ -5,9 +5,9 @@
 ## Reglas de Seguridad Obligatorias para el Agente Instalador
 
 1. **Nunca sobrescribas datos existentes:** no pises `.env`, `data/config.yaml`, `data/jobs.sqlite` ni `data/users/` si ya existen.
-2. **Formato único oficial YAML:** toda configuración de usuarios, bancos de carrera y perfiles vive exclusivamente en YAML (`data/config.yaml` y `data/users/<user_id>/{user.yaml,master_facts.yaml,tracks/<slug>.yaml}`). No crees ni mantengas adaptadores JSON paralelos.
+2. **Formato único oficial YAML:** toda configuración de usuarios, bancos de carrera y perfiles vive exclusivamente en YAML (`data/config.yaml` y `data/users/<user_id>/{user.yaml,master_facts.yaml,tracks/<slug>.yaml}`). Los datos personales y redes se guardan aparte en `data/users/<user_id>/contact.yaml` (`0600`). No crees ni mantengas adaptadores JSON paralelos.
 3. **Aislamiento de entornos:** todas las dependencias viven dentro del repositorio (`.venv/` vía `uv` y `app/frontend/node_modules/` vía `pnpm`). No instales paquetes globales de Python ni Node.
-4. **Cero PII en LLMs o YAML:** los datos personales de cada usuario (`USER_<USER_ID>_CANDIDATE_*`, con fallback a `CANDIDATE_*`) se guardan exclusivamente en `.env` (permisos `0600`) para inyección local por CLI en RenderCV. Nunca los escribas en `data/users/**/*.yaml` ni los incluyas en prompts enviados a modelos.
+4. **Cero PII en LLMs o YAML de carrera:** los datos personales y redes de cada usuario viven únicamente en `data/users/<user_id>/contact.yaml` (permisos `0600`, editable desde **Mi Carrera** en el Dashboard), con fallback retrocompatible a variables `USER_<USER_ID>_CANDIDATE_*` / `CANDIDATE_*` en `.env` (`0600`) para inyección local en RenderCV. Nunca los escribas en `user.yaml`, `master_facts.yaml` ni `tracks/*.yaml`, ni los incluyas en prompts enviados a modelos.
 5. **Cumplimiento ToS y runtime:**
    - Runtime IA unificado en **Hermes Agent** con proveedor `opencode-go` (`OPENCODE_GO_API_KEY`).
    - Prohibidas variantes `Fast` de modelos y prohibido invocar `agy` CLI.
@@ -54,9 +54,9 @@ Qué hace esto automáticamente:
 - Instala `app/frontend/node_modules/` con `pnpm` y compila el Dashboard Web en `app/frontend/dist/`.
 - Crea `.env` desde `.env.example` y `data/config.yaml` desde `app/examples/config.yaml.example` (solo si no existían).
 - Copia (modo `copy`, no symlinks, para que `Path.rglob("SKILL.md")` de Hermes las descubra) las 4 skills sincronizadas en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*` y los 2 scripts *zero-token* en `${HERMES_HOME:-$HOME/.hermes}/scripts/job-hunter-{ingest,db-backup}.sh`:
-  - `job-hunter-profile-onboarding` — entrevista guiada en 3–4 rondas para dar de alta usuarios (`data/users/<user_id>/`), `master_facts.yaml` y `tracks/<slug>.yaml`.
+  - `job-hunter-profile-onboarding` — entrevista guiada en 3–4 rondas para dar de alta usuarios (`data/users/<user_id>/`), `contact.yaml` (`0600`), `master_facts.yaml` (con `url` opcional en certificaciones) y `tracks/<slug>.yaml` (incluyendo repreguntas de `purpose` y `cv_settings`).
   - `job-hunter-ats-scorer` — evaluación ATS **opcional bajo demanda** (no es obligatoria para el ranking léxico diario \$0).
-  - `job-hunter-cv-tailor-rendercv` — tailoring anti-alucinación **opcional por usuario/perfil** según `cv_enabled`.
+  - `job-hunter-cv-tailor-rendercv` — tailoring bilingüe (`ES`/`EN`/`Ambos`) anti-alucinación **opcional por usuario/perfil** según `cv_enabled`, con verificación de páginas (`max_pages`), compactación automática y links subrayados.
   - `job-hunter-career-optimizer` — optimización periódica multi-usuario (`--user`) sobre `search_queries`, `experience_level`, `max_active_days` y `keyword_weights`.
   - *(Además, en `app/skills/job-hunter-ops/` se incluye la 5ª skill **`job-hunter-ops`** pensada para instalarse de forma aislada en perfiles Hermes dedicados y bloqueados de usuarios no técnicos en Telegram: `top`, `stats`, `ingest`, `apply`, `reject`, `clean`, links obligatorios, confirmación previa y cero SQL.)*
 - Genera `data/hermes/cron-manifest.json` y `data/hermes/telegram-gateway.json` leyendo los modelos configurados en `data/config.yaml`.
@@ -167,8 +167,9 @@ Una vez que `check-setup` reporte `"next_step": "run_telegram_onboarding"` (o `"
 1. Abre conversación con el propietario en Telegram usando la skill **`job-hunter-profile-onboarding`**.
 2. Construye mediante entrevista guiada de 3–4 rondas (en el idioma del usuario):
    - `data/users/<user_id>/user.yaml` (`display_name`, `cv_enabled`, `default_max_active_days`; o vía `.venv/bin/python -m app.hermes.cli user create ...`).
-   - `data/users/<user_id>/master_facts.yaml` (hechos verificables `[EVIDENCE:...]`, cero PII; editable luego en la pestaña **Mi Carrera**).
-   - `1..N` perfiles dinámicos en `data/users/<user_id>/tracks/<slug>.yaml` (incluyendo `is_default`, `experience_level`, `max_years_experience`, `max_active_days`, `enforce_locations`, `search_queries`, `dealbreakers` y `lexical_scoring.keyword_weights`).
+   - `data/users/<user_id>/contact.yaml` opcional (`0600`, aislado de la IA: nombre, email, teléfono, ubicación, website y `social_networks`, editable luego desde **Mi Carrera**).
+   - `data/users/<user_id>/master_facts.yaml` (hechos verificables `[EVIDENCE:...]`, cero PII, `url` opcional en certificaciones; editable luego en **Mi Carrera** con filtro por `tags`).
+   - `1..N` perfiles dinámicos en `data/users/<user_id>/tracks/<slug>.yaml` (incluyendo `purpose` / orientación estratégica, `is_default`, `experience_level`, `max_years_experience`, `max_active_days`, `enforce_locations`, `search_queries`, `dealbreakers`, `cv_settings` con `default_language`/`max_pages`/`underline_links`/`evidence_tags` y `lexical_scoring.keyword_weights`).
    - Conectores activos en `data/config.yaml` según país e industria del usuario (`computrabajo`, `indeed_cffi`, `linkedin_guest`, `aeok`, etc.).
 3. Confirma con una prueba en seco sin escribir en base:
    ```bash
@@ -176,8 +177,12 @@ Una vez que `check-setup` reporte `"next_step": "run_telegram_onboarding"` (o `"
    .venv/bin/python -m app.hermes.cli ingest --user <user_id> --dry-run
    ```
 4. Entrega al usuario el enlace al Dashboard Web (`http://127.0.0.1:8000`), donde elegirá su perfil en **"¿Quién sos?"** y podrá:
-   - Disparar **Buscar ofertas** con barra de progreso y logs en tiempo real (**SSE**).
+   - Disparar **Buscar ofertas** con selección flexible (**Perfil actual**, **Todos los perfiles activos** o **Elegir perfiles**), barra de progreso y logs en tiempo real (**SSE**).
+   - Pulsar **Cargar descripción completa** (`POST /enrich`) para traer el texto completo bajo demanda y recalcular el puntaje léxico sin pisar evaluaciones IA.
+   - Generar CVs bilingües (**Español**, **Inglés** o **Ambos**) con 1 página real y links subrayados, y descargar `PDF ES` / `PDF EN` desde el detalle o el **Kanban**.
+   - Previsualizar gratis su plantilla con **Ver / descargar CV de ejemplo (\$0)** (`cv-preview.pdf`).
    - Limpiar ofertas vencidas protegiendo el historial Kanban (`clean --user <user_id>` o botón **Limpiar vencidas**).
    - Rechazar ofertas definitivamente (`permanent_rejects`) o cargar ofertas manuales.
-   - Gestionar su banco maestro en **Mi Carrera** y sus switches, reglas de experiencia y pesos en **Filtros y Pesos** (sección **Palabras y Pesos**, o por CLI con `recalculate-scores --user <user_id>`).
+   - Gestionar **Datos de Contacto y Redes** (`contact.yaml`), certificaciones con link, filtro por `tags` y banco maestro en **Mi Carrera**.
+   - Editar **Propósito / Orientación**, **Condiciones y Respuestas Base**, **Configuración de CV PDF**, reglas de experiencia y pesos en **Ajustes / Filtros y Pesos** (sección **Palabras y Pesos**, o por CLI con `recalculate-scores --user <user_id>`).
    - Operar consultas diarias seguras desde Telegram mediante la skill **`job-hunter-ops`**.

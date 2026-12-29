@@ -1,8 +1,9 @@
 # ==============================================================================
 # job-hunter — Plantilla de usuario multi-usuario (cero PII)
 # Copiar a data/users/<user_id>/user.yaml (crear 0..N carpetas de usuario).
-# La PII del CV (nombre completo, email, teléfono, ubicación) NO va aquí:
-# se configura aparte en .env con prefijo USER_<UPPER_USER_ID>_CANDIDATE_*.
+# La PII del CV (nombre completo, email, teléfono, ubicación y redes) NO va aquí:
+# se guarda aparte en data/users/<user_id>/contact.yaml (permisos 0600, editable
+# desde el Dashboard en Mi Carrera), con fallback a .env (USER_<UPPER_USER_ID>_CANDIDATE_*).
 # ==============================================================================
 
 schema_version: 1

@@ -1,7 +1,9 @@
 # ==============================================================================
-# job-hunter — Banco inmutable de hechos verificables (copiar a data/profiles/master_facts.yaml)
+# job-hunter — Banco inmutable de hechos verificables (copiar a data/users/<user_id>/master_facts.yaml)
 # Regla anti-alucinación: cada hecho/métrica debe tener un ID [EVIDENCE:...].
-# NO incluir PII (teléfono, email personal, domicilio): se inyecta por CLI en RenderCV.
+# NO incluir PII (nombre, teléfono, email personal, domicilio, redes): se guarda aparte en
+# data/users/<user_id>/contact.yaml (permisos 0600, nunca enviado a la IA) y se inyecta
+# únicamente de forma local al compilar PDFs con RenderCV.
 # ==============================================================================
 
 schema_version: 1
@@ -44,6 +46,7 @@ certifications: []
   #   name: ""
   #   issuer: ""
   #   date: "YYYY-MM"
+  #   url: "" # opcional: enlace público de verificación (se renderiza subrayado/clickeable)
   #   tags: []
 
 languages: []
