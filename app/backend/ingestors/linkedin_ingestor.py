@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import time
 from collections.abc import Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -15,7 +14,9 @@ from app.backend.ingestors.base import BaseIngestor, compute_dedup_hash, normali
 from app.backend.ingestors.html_common import (
     build_browser_headers,
     clean_offer_url,
+    extract_job_posting_description,
     fetch_html_content,
+    iter_linked_enabled_tracks,
     parse_relative_date,
     resolve_ingestor_query_location_pairs,
     strip_html_to_text,
@@ -30,18 +31,28 @@ DEFAULT_LINKEDIN_DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobP
 
 _JOBS_PER_PAGE_THRESHOLD = 20
 _PAGE_OFFSET_STEP = 25
-_JOB_ID_RE = re.compile(r"/view/(?:[^/?#]*-)?(\d+)(?:[/?#]|$)")
+_SECONDS_PER_DAY = 86400
+_JOB_VIEW_ID_RE = re.compile(r"/jobs/view/(?:[^/?#]*-)?(\d+)(?:[/?#]|$)", re.IGNORECASE)
+
+
+def _is_valid_linkedin_job_url(url: str) -> bool:
+    path = urlsplit(url).path.lower()
+    if "/company/" in path:
+        return False
+    return "/jobs/view/" in path
 
 
 def _extract_linkedin_job_id(url: str | None, entity_urn: str) -> str | None:
-    if entity_urn:
+    if url:
+        if not _is_valid_linkedin_job_url(url):
+            return None
+        match = _JOB_VIEW_ID_RE.search(urlsplit(url).path)
+        if match:
+            return match.group(1)
+    if entity_urn and "jobposting:" in entity_urn.casefold():
         tail = entity_urn.split(":")[-1].strip()
         if tail.isdigit():
             return tail
-    if url:
-        match = _JOB_ID_RE.search(url)
-        if match:
-            return match.group(1)
     return None
 
 
@@ -75,6 +86,16 @@ class LinkedInGuestIngestor(BaseIngestor):
         language = self.config.params.get("language")
         return build_browser_headers(str(language) if language else None)
 
+    def _resolve_max_age_days(self) -> int | None:
+        raw_param = self.config.params.get("max_age_days")
+        if raw_param is not None and str(raw_param).strip() != "":
+            days = int(raw_param)
+            return days if days > 0 else None
+        linked_tracks = iter_linked_enabled_tracks(self.config, self.active_tracks)
+        if not linked_tracks:
+            return None
+        return max(track.lexical_scoring.max_active_days for track in linked_tracks)
+
     def _parse_card(self, card: Tag, base_url: str) -> JobOffer | None:
         title_el = card.find("h3", class_="base-search-card__title")
         title = title_el.get_text(strip=True) if title_el else ""
@@ -92,7 +113,7 @@ class LinkedInGuestIngestor(BaseIngestor):
         link_el = card.find("a", class_="base-card__full-link")
         raw_href = str(link_el.get("href") or "") if link_el else ""
         url = clean_offer_url(base_url, raw_href)
-        if not url:
+        if not url or not _is_valid_linkedin_job_url(url):
             return None
 
         time_el = card.find("time")
@@ -103,11 +124,9 @@ class LinkedInGuestIngestor(BaseIngestor):
 
         entity_urn = str(card.get("data-entity-urn") or "").strip()
         job_id = _extract_linkedin_job_id(url, entity_urn)
-        external_id = (
-            f"linkedin-{job_id}"
-            if job_id
-            else f"linkedin-{hashlib.sha1(url.encode('utf-8')).hexdigest()[:12]}"
-        )
+        if not job_id:
+            return None
+        external_id = f"linkedin-{job_id}"
 
         desc_parts = [part for part in (title, company, location) if part]
         description_raw = " — ".join(desc_parts)
@@ -135,6 +154,7 @@ class LinkedInGuestIngestor(BaseIngestor):
         max_pages = max(1, int(self.config.params.get("max_pages", 2)))
         min_delay = float(self.config.params.get("min_delay", 2.0))
         max_delay = float(self.config.params.get("max_delay", 5.0))
+        max_age_days = self._resolve_max_age_days()
 
         offers: list[JobOffer] = []
         seen_ids: set[str] = set()
@@ -153,6 +173,8 @@ class LinkedInGuestIngestor(BaseIngestor):
                     }
                     if location:
                         query_params["location"] = location
+                    if max_age_days is not None:
+                        query_params["f_TPR"] = f"r{max_age_days * _SECONDS_PER_DAY}"
                     url = f"{base_url}?{urlencode(query_params)}"
                     content = fetch_html_content(
                         client,
@@ -202,7 +224,8 @@ class LinkedInGuestIngestor(BaseIngestor):
             return None
         soup = BeautifulSoup(content, "html.parser")
         markup = soup.select_one(".show-more-less-html__markup")
-        if not markup:
-            return None
-        cleaned = strip_html_to_text(str(markup))
-        return cleaned or None
+        if markup:
+            cleaned = strip_html_to_text(str(markup))
+            if cleaned:
+                return cleaned
+        return extract_job_posting_description(soup)

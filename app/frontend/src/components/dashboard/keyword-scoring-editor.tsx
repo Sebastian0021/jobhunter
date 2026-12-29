@@ -154,7 +154,12 @@ interface ScoringDraft {
     enforce_locations: boolean
     required_keywords_mode: "all" | "any"
     max_active_days: number
+    enforce_max_active_days: boolean
     max_freshness_score: number
+    max_years_experience: number | null
+    experience_years_mode: "discard" | "penalize"
+    experience_years_penalty: number
+    apply_experience_filter_by_source: Record<string, boolean>
   }
 }
 
@@ -177,7 +182,14 @@ function toDraft(config: TrackScoringConfigView): ScoringDraft {
       enforce_locations: scoring?.enforce_locations ?? false,
       required_keywords_mode: scoring?.required_keywords_mode ?? "all",
       max_active_days: scoring?.max_active_days ?? 14,
+      enforce_max_active_days: scoring?.enforce_max_active_days ?? false,
       max_freshness_score: scoring?.max_freshness_score ?? 5,
+      max_years_experience: scoring?.max_years_experience ?? null,
+      experience_years_mode: scoring?.experience_years_mode ?? "discard",
+      experience_years_penalty: scoring?.experience_years_penalty ?? -5,
+      apply_experience_filter_by_source: {
+        ...(scoring?.apply_experience_filter_by_source ?? {}),
+      },
     },
   }
 }

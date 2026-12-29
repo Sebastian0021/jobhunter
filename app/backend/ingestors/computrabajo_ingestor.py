@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import time
 from collections.abc import Callable
-from typing import Any
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -16,11 +14,11 @@ from app.backend.ingestors.base import BaseIngestor, compute_dedup_hash, normali
 from app.backend.ingestors.html_common import (
     build_browser_headers,
     clean_offer_url,
+    extract_job_posting_description,
     fetch_html_content,
     parse_relative_date,
     resolve_ingestor_queries,
     slugify_search_term,
-    strip_html_to_text,
 )
 from app.shared.config import EnvSettings
 from app.shared.contracts import IngestorConfig, JobOffer
@@ -28,38 +26,6 @@ from app.shared.contracts import IngestorConfig, JobOffer
 _JOBS_PER_PAGE = 20
 _DETAIL_DIV_RE = re.compile(r"fs13\s+mt15")
 _DATE_EL_RE = re.compile(r"fs13\s+fc_aux")
-
-
-def _extract_job_posting_description(soup: BeautifulSoup) -> str | None:
-    """Extract and clean JobPosting description from application/ld+json scripts."""
-    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
-        raw_json = script.string or script.get_text()
-        if not raw_json or not raw_json.strip():
-            continue
-        try:
-            payload = json.loads(raw_json)
-        except json.JSONDecodeError:
-            continue
-
-        candidates: list[Any] = payload if isinstance(payload, list) else [payload]
-        while candidates:
-            item = candidates.pop(0)
-            if not isinstance(item, dict):
-                continue
-            graph = item.get("@graph")
-            if isinstance(graph, list):
-                candidates.extend(graph)
-            item_type = item.get("@type")
-            is_job_posting = item_type == "JobPosting" or (
-                isinstance(item_type, list) and "JobPosting" in item_type
-            )
-            if not is_job_posting:
-                continue
-            description = item.get("description")
-            if isinstance(description, str) and description.strip():
-                cleaned = strip_html_to_text(description)
-                return cleaned or None
-    return None
 
 
 class ComputrabajoIngestor(BaseIngestor):
@@ -233,4 +199,4 @@ class ComputrabajoIngestor(BaseIngestor):
         if content is None:
             return None
         soup = BeautifulSoup(content, "html.parser")
-        return _extract_job_posting_description(soup)
+        return extract_job_posting_description(soup)
