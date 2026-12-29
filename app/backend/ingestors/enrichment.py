@@ -30,10 +30,11 @@ def enrich_offer_if_needed(
     ingestor: BaseIngestor | None,
     *,
     min_chars: int = DEFAULT_MIN_DESCRIPTION_CHARS,
+    force: bool = False,
 ) -> JobOffer:
-    """Fetch full job description when current text is short; silently fall back on errors."""
+    """Fetch full job description when current text is short (or forced); fall back on errors."""
     current = (offer.description_raw or "").strip()
-    if ingestor is None or len(current) >= min_chars:
+    if ingestor is None or (not force and len(current) >= min_chars):
         return offer
     try:
         detail = ingestor.fetch_detail(offer.url)
@@ -54,13 +55,14 @@ def enrich_job_description_in_db(
     offer: JobOffer,
     registry: IngestorRegistry | None = None,
     min_chars: int = DEFAULT_MIN_DESCRIPTION_CHARS,
+    force: bool = False,
 ) -> JobOffer:
-    """Enrich a short JD via fetch_detail strictly outside DB tx and persist if improved."""
+    """Enrich a JD via fetch_detail strictly outside DB tx and persist if improved."""
     current = (offer.description_raw or "").strip()
-    if len(current) >= min_chars:
+    if not force and len(current) >= min_chars:
         return offer
     ingestor = _resolve_ingestor_for_source(bundle, offer.source_id, registry=registry)
-    enriched = enrich_offer_if_needed(offer, ingestor, min_chars=min_chars)
+    enriched = enrich_offer_if_needed(offer, ingestor, min_chars=min_chars, force=force)
     if enriched.description_raw == offer.description_raw:
         return offer
 
