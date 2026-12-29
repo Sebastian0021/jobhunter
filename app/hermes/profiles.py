@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import tempfile
@@ -12,11 +13,15 @@ from typing import Any
 import yaml
 
 from app.backend.cv_engine.qa_cv_gate import EMAIL_PII_RE, PHONE_PII_RE
-from app.backend.pipeline import sync_tracks_to_db
-from app.shared.contracts import AppYamlConfig, MasterFacts, TrackProfile
+from app.backend.pipeline import sync_tracks_to_db, sync_user_to_db
+from app.shared.config import DEFAULT_USER_ID
+from app.shared.contracts import AppYamlConfig, MasterFacts, TrackProfile, UserProfile
 from app.shared.db import init_db
 
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=")
+USER_PII_ENV_KEY_RE = re.compile(
+    r"^USER_[A-Z0-9_]+_CANDIDATE_(?:FULL_NAME|EMAIL|PHONE|LOCATION|WEBSITE|LINKEDIN_URL)$"
+)
 
 ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
     {
@@ -101,6 +106,87 @@ def _dump_yaml(data: dict[str, Any]) -> str:
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
 
+_SECTION_ID_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("summary_facts", "SUMMARY"),
+    ("experience", "EXP"),
+    ("projects", "PROJ"),
+    ("education", "EDU"),
+    ("skills", "SKILL"),
+    ("certifications", "CERT"),
+    ("languages", "LANG"),
+)
+
+
+def _collect_existing_evidence_ids(data: dict[str, Any]) -> set[str]:
+    used: set[str] = set()
+    for section, _ in _SECTION_ID_PREFIXES:
+        items = data.get(section)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("evidence_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                used.add(raw_id.strip())
+            highlights = item.get("highlights")
+            if isinstance(highlights, list):
+                for hl in highlights:
+                    if not isinstance(hl, dict):
+                        continue
+                    hl_id = hl.get("evidence_id")
+                    if isinstance(hl_id, str) and hl_id.strip():
+                        used.add(hl_id.strip())
+    return used
+
+
+def _allocate_evidence_id(prefix: str, used: set[str], *, separator: str = "-") -> str:
+    idx = 1
+    while True:
+        candidate = (
+            f"{prefix}{separator}{idx}"
+            if prefix.startswith("EVIDENCE:")
+            else f"EVIDENCE:{prefix}{separator}{idx:02d}"
+        )
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        idx += 1
+
+
+def assign_missing_evidence_ids(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of a MasterFacts payload with unique auto-assigned evidence_ids."""
+    cloned: dict[str, Any] = copy.deepcopy(data)
+    used = _collect_existing_evidence_ids(cloned)
+
+    for section, prefix in _SECTION_ID_PREFIXES:
+        items = cloned.get(section)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("evidence_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                parent_id = raw_id.strip()
+                item["evidence_id"] = parent_id
+            else:
+                parent_id = _allocate_evidence_id(prefix, used)
+                item["evidence_id"] = parent_id
+
+            highlights = item.get("highlights")
+            if isinstance(highlights, list):
+                for hl in highlights:
+                    if not isinstance(hl, dict):
+                        continue
+                    hl_raw = hl.get("evidence_id")
+                    if isinstance(hl_raw, str) and hl_raw.strip():
+                        hl["evidence_id"] = hl_raw.strip()
+                    else:
+                        hl["evidence_id"] = _allocate_evidence_id(parent_id, used, separator="-H")
+    return cloned
+
+
 def save_master_facts_yaml(data: dict[str, Any], path: Path) -> MasterFacts:
     """Validate (zero PII + strict MasterFacts) and atomically persist master_facts.yaml."""
     hits = find_pii_hits(data)
@@ -112,11 +198,41 @@ def save_master_facts_yaml(data: dict[str, Any], path: Path) -> MasterFacts:
     return validated
 
 
+def save_user_profile_yaml(
+    data: dict[str, Any],
+    users_dir: Path,
+    *,
+    db_path: Path | None = None,
+) -> tuple[UserProfile, Path]:
+    """Validate (zero PII + strict UserProfile), scaffold user dir, and optionally sync DB."""
+    hits = find_pii_hits(data)
+    if hits:
+        raise PiiViolationError(hits)
+    profile = UserProfile.model_validate(data)
+    user_dir = users_dir / profile.user_id
+    target_path = user_dir / "user.yaml"
+    atomic_write_text(target_path, _dump_yaml(profile.model_dump(mode="json")))
+    (user_dir / "tracks").mkdir(parents=True, exist_ok=True)
+    facts_path = user_dir / "master_facts.yaml"
+    if not facts_path.exists():
+        atomic_write_text(facts_path, _dump_yaml(MasterFacts().model_dump(mode="json")))
+
+    if db_path is not None:
+        conn = init_db(db_path)
+        try:
+            sync_user_to_db(conn, profile)
+        finally:
+            conn.close()
+
+    return profile, target_path
+
+
 def save_track_profile_yaml(
     data: dict[str, Any],
     tracks_dir: Path,
     *,
     db_path: Path | None = None,
+    user_id: str = DEFAULT_USER_ID,
 ) -> tuple[TrackProfile, Path]:
     """Validate (zero PII + strict TrackProfile), write <track_id>.yaml, and optionally sync DB."""
     hits = find_pii_hits(data)
@@ -130,7 +246,7 @@ def save_track_profile_yaml(
     if db_path is not None:
         conn = init_db(db_path)
         try:
-            sync_tracks_to_db(conn, {profile.track_id: profile})
+            sync_tracks_to_db(conn, {profile.track_id: profile}, user_id=user_id)
         finally:
             conn.close()
 
@@ -162,7 +278,7 @@ def update_env_vars(env_path: Path, updates: Mapping[str, str]) -> list[str]:
     normalized: dict[str, str] = {}
     for raw_key, raw_value in updates.items():
         key = raw_key.strip().upper()
-        if key not in ALLOWED_ENV_KEYS:
+        if key not in ALLOWED_ENV_KEYS and not USER_PII_ENV_KEY_RE.match(key):
             msg = f"Unsupported environment key: {key!r}"
             raise ValueError(msg)
         normalized[key] = _format_env_value(str(raw_value))

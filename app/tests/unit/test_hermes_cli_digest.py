@@ -325,3 +325,373 @@ def test_cli_proposal_decide_rejects_unauthorized_and_accepts_owner(
     assert rc_ok == 0
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "rejected"
+
+
+def _create_multi_user_cli_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    data_dir = tmp_path / "data"
+    config_path = data_dir / "config.yaml"
+    db_path = data_dir / "jobs.sqlite"
+    env_path = tmp_path / ".env"
+
+    cfg = AppYamlConfig(
+        app={
+            "timezone": "UTC",
+            "default_currency": "USD",
+            "default_locale": "en",
+            "data_dir": str(data_dir),
+            "tracks_dir": str(data_dir / "profiles" / "tracks"),
+            "master_facts_path": str(data_dir / "profiles" / "master_facts.yaml"),
+        },
+        scheduler=SchedulerConfig(excluded_utc_windows=[]),
+        hermes=HermesConfig(provider="mock"),
+        ingestors=[
+            IngestorConfig(id="public-json-api", type="json_api", enabled=False, params={}),
+        ],
+    )
+    save_app_config_yaml(cfg.model_dump(mode="json"), config_path)
+    env_path.write_text(
+        "\n".join(
+            [
+                f"JOBHUNTER_DATA_DIR={data_dir}",
+                f"JOBHUNTER_CONFIG_PATH={config_path}",
+                f"JOBHUNTER_DB_PATH={db_path}",
+                "LLM_PROVIDER=mock",
+                "TELEGRAM_OWNER_USER_ID=444555666",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return env_path, data_dir
+
+
+def test_cli_multi_user_crud_and_scoped_profile_saves(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    env_path, data_dir = _create_multi_user_cli_workspace(tmp_path)
+
+    # Create two isolated users
+    rc_a = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "user",
+            "create",
+            "--user-id",
+            "alpha",
+            "--display-name",
+            "Alpha User",
+            "--cv-enabled",
+            "--default-max-active-days",
+            "10",
+            "--actor-user-id",
+            "444555666",
+            "--require-owner",
+        ]
+    )
+    assert rc_a == 0
+    created_a = json.loads(capsys.readouterr().out)
+    assert created_a["user_id"] == "alpha"
+    assert created_a["cv_enabled"] is True
+
+    rc_b = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "user",
+            "create",
+            "--user-id",
+            "beta",
+            "--display-name",
+            "Beta User",
+            "--no-cv",
+            "--default-max-active-days",
+            "7",
+        ]
+    )
+    assert rc_b == 0
+    created_b = json.loads(capsys.readouterr().out)
+    assert created_b["user_id"] == "beta"
+    assert created_b["cv_enabled"] is False
+    assert created_b["default_max_active_days"] == 7
+
+    # List users
+    rc_list = hermes_cli_main(["--env-file", str(env_path), "user", "list"])
+    assert rc_list == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [u["user_id"] for u in listed["users"]] == ["alpha", "beta"]
+
+    # Save master facts and track scoped to --user alpha (auto-assigns missing evidence_id)
+    facts_file = tmp_path / "alpha_facts.yaml"
+    facts_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "experience": [
+                    {
+                        "organization": "Acme",
+                        "role": "Backend Engineer",
+                        "start_date": "2023-01",
+                        "end_date": "present",
+                        "highlights": [{"text": "Built APIs", "metrics": []}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc_facts = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "--user",
+            "alpha",
+            "profile-save-facts",
+            "--input",
+            str(facts_file),
+            "--actor-user-id",
+            "444555666",
+        ]
+    )
+    assert rc_facts == 0
+    facts_out = json.loads(capsys.readouterr().out)
+    assert facts_out["saved"] is True
+    assert facts_out["evidence_count"] == 2
+    assert (data_dir / "users" / "alpha" / "master_facts.yaml").is_file()
+
+    track_file = tmp_path / "main_track.json"
+    track_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "track_id": "main",
+                "display_name": "Main Track",
+                "enabled": True,
+                "is_default": True,
+                "target_roles": ["Backend Engineer"],
+                "lexical_scoring": {"max_active_days": 7, "enforce_max_active_days": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc_track = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "profile-save-track",
+            "--user",
+            "alpha",
+            "--input",
+            str(track_file),
+            "--actor-user-id",
+            "444555666",
+        ]
+    )
+    assert rc_track == 0
+    assert (data_dir / "users" / "alpha" / "tracks" / "main.yaml").is_file()
+    assert not (data_dir / "users" / "beta" / "tracks" / "main.yaml").exists()
+
+
+def test_cli_multi_user_ops_top_stats_apply_reject_clean_recalc(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import timedelta
+
+    from app.shared.config import load_user_bundle
+
+    env_path, data_dir = _create_multi_user_cli_workspace(tmp_path)
+    for uid, name in (("alpha", "Alpha"), ("beta", "Beta")):
+        assert (
+            hermes_cli_main(
+                [
+                    "--env-file",
+                    str(env_path),
+                    "user",
+                    "create",
+                    "--user-id",
+                    uid,
+                    "--display-name",
+                    name,
+                ]
+            )
+            == 0
+        )
+        _ = capsys.readouterr()
+        track_file = tmp_path / f"{uid}_track.json"
+        track_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "track_id": "main",
+                    "display_name": f"{name} Main",
+                    "enabled": True,
+                    "is_default": True,
+                    "target_roles": ["Developer"],
+                    "lexical_scoring": {"max_active_days": 7, "enforce_max_active_days": False},
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert (
+            hermes_cli_main(
+                [
+                    "--env-file",
+                    str(env_path),
+                    "--user",
+                    uid,
+                    "profile-save-track",
+                    "--input",
+                    str(track_file),
+                ]
+            )
+            == 0
+        )
+        _ = capsys.readouterr()
+
+    env = EnvSettings(_env_file=env_path)
+    now = datetime.now(UTC)
+    offers = [
+        JobOffer(
+            source_id="public-json-api",
+            external_id="op-fresh-1",
+            dedup_hash=compute_dedup_hash(
+                "public-json-api", "Python Developer", "Org One", "https://example.org/op-1"
+            ),
+            title="Python Developer",
+            company="Org One",
+            url="https://example.org/op-1",
+            work_mode=WorkMode.REMOTE,
+            published_at=now - timedelta(days=1),
+            description_raw="Python Developer remote role.",
+        ),
+        JobOffer(
+            source_id="public-json-api",
+            external_id="op-fresh-2",
+            dedup_hash=compute_dedup_hash(
+                "public-json-api", "Backend Developer", "Org Two", "https://example.org/op-2"
+            ),
+            title="Backend Developer",
+            company="Org Two",
+            url="https://example.org/op-2",
+            work_mode=WorkMode.REMOTE,
+            published_at=now - timedelta(days=1),
+            description_raw="Backend Developer remote role.",
+        ),
+        JobOffer(
+            source_id="public-json-api",
+            external_id="op-old",
+            dedup_hash=compute_dedup_hash(
+                "public-json-api", "Old Developer", "Org Old", "https://example.org/op-old"
+            ),
+            title="Old Developer",
+            company="Org Old",
+            url="https://example.org/op-old",
+            work_mode=WorkMode.REMOTE,
+            published_at=now - timedelta(days=20),
+            description_raw="Old Developer remote role.",
+        ),
+    ]
+    for uid in ("alpha", "beta"):
+        run_ingestion_pipeline(
+            load_user_bundle(env, user_id=uid),
+            dry_run=False,
+            clean_before=False,
+            ingestors=[StaticTestIngestor("public-json-api", offers)],
+        )
+
+    # top for alpha shows 3 offers with links
+    rc_top = hermes_cli_main(
+        ["--env-file", str(env_path), "top", "--user", "alpha", "--count", "10"]
+    )
+    assert rc_top == 0
+    top_data = json.loads(capsys.readouterr().out)
+    assert top_data["user_id"] == "alpha"
+    assert top_data["track_id"] == "main"
+    assert len(top_data["items"]) == 3
+    assert all(item["url"].startswith("https://") for item in top_data["items"])
+    by_title = {item["title"]: item["job_id"] for item in top_data["items"]}
+
+    # apply to op-fresh-1 for alpha
+    rc_apply = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "apply",
+            "--user",
+            "alpha",
+            str(by_title["Python Developer"]),
+        ]
+    )
+    assert rc_apply == 0
+    applied_out = json.loads(capsys.readouterr().out)
+    assert applied_out["status"] == "applied"
+    assert applied_out["user_id"] == "alpha"
+
+    # reject op-fresh-2 permanently for alpha
+    rc_reject = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "reject",
+            "--user",
+            "alpha",
+            str(by_title["Backend Developer"]),
+        ]
+    )
+    assert rc_reject == 0
+    rejected_out = json.loads(capsys.readouterr().out)
+    assert rejected_out["rejected"] is True
+
+    # clean expired for alpha removes op-old (1 match), keeps applied + does not affect beta
+    rc_clean = hermes_cli_main(
+        ["--env-file", str(env_path), "--user", "alpha", "clean", "--max-days", "7"]
+    )
+    assert rc_clean == 0
+    clean_out = json.loads(capsys.readouterr().out)
+    assert clean_out["user_id"] == "alpha"
+    assert clean_out["removed_matches"] == 1
+
+    # stats for alpha vs beta confirm strict isolation
+    rc_stats_a = hermes_cli_main(["--env-file", str(env_path), "stats", "--user", "alpha"])
+    assert rc_stats_a == 0
+    stats_a = json.loads(capsys.readouterr().out)
+    assert stats_a["user_id"] == "alpha"
+    assert stats_a["applied"] == 1
+    assert stats_a["rejected_permanent"] == 1
+    assert stats_a["review_pending"] == 0
+
+    rc_stats_b = hermes_cli_main(["--env-file", str(env_path), "stats", "--user", "beta"])
+    assert rc_stats_b == 0
+    stats_b = json.loads(capsys.readouterr().out)
+    assert stats_b["user_id"] == "beta"
+    assert stats_b["applied"] == 0
+    assert stats_b["rejected_permanent"] == 0
+    assert stats_b["review_pending"] == 3
+
+    # recalculate-scores scoped to --user beta
+    rc_recalc = hermes_cli_main(
+        ["--env-file", str(env_path), "recalculate-scores", "--user", "beta"]
+    )
+    assert rc_recalc == 0
+    recalc_out = json.loads(capsys.readouterr().out)
+    assert recalc_out["updated_matches"] == 3
+
+    # ingest accepts --user and --ingestor flag cleanly
+    rc_ingest = hermes_cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "ingest",
+            "--user",
+            "alpha",
+            "--ingestor",
+            "public-json-api",
+            "--dry-run",
+        ]
+    )
+    assert rc_ingest == 0
+    ingest_out = json.loads(capsys.readouterr().out)
+    assert ingest_out["dry_run"] is True
+    assert (data_dir / "users" / "alpha" / "user.yaml").is_file()

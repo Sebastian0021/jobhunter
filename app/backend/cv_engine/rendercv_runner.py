@@ -19,7 +19,7 @@ from rendercv.schema.models.locale.locale import available_locales
 
 from app.backend.cv_engine.qa_cv_gate import assert_tailored_cv_valid, load_draft_facts_and_track
 from app.backend.llm.hermes_client import HermesClient, row_to_job_offer
-from app.shared.config import PiiSettings, RuntimeBundle
+from app.shared.config import PiiSettings, RuntimeBundle, load_pii_for_user
 from app.shared.contracts import (
     ApplicationStatus,
     MasterFacts,
@@ -352,14 +352,21 @@ def prepare_tailored_cv_for_job(
         active_client = client or HermesClient.from_bundle(bundle)
         draft = active_client.tailor_cv(offer, track, bundle.master_facts)
 
-        base_cv_dir = output_dir or (bundle.env.jobhunter_data_dir / "cvs" / track.track_id)
+        user_id = bundle.user.user_id
+        default_cv_dir = (
+            bundle.env.jobhunter_data_dir / "cvs" / user_id / track.track_id
+            if bundle.user_dir is not None
+            else bundle.env.jobhunter_data_dir / "cvs" / track.track_id
+        )
+        base_cv_dir = output_dir or default_cv_dir
         pdf_path = base_cv_dir / f"job_{job_id}_{track.track_id}.pdf"
+        resolved_pii = pii if pii is not None else load_pii_for_user(user_id)
         artifact = render_validated_cv_pdf(
             draft,
             master_facts=bundle.master_facts,
             track=track,
             output_pdf_path=pdf_path,
-            pii=pii,
+            pii=resolved_pii,
             default_locale=bundle.config.app.default_locale,
         )
 
@@ -367,8 +374,9 @@ def prepare_tailored_cv_for_job(
         answers_json = json.dumps(artifact.form_answers, ensure_ascii=False)
         with write_transaction(conn):
             existing = conn.execute(
-                "SELECT status FROM applications WHERE job_id = ? AND track_id = ?;",
-                (job_id, track.track_id),
+                "SELECT status FROM applications "
+                "WHERE user_id = ? AND job_id = ? AND track_id = ?;",
+                (user_id, job_id, track.track_id),
             ).fetchone()
             next_status = (
                 existing["status"]
@@ -378,16 +386,24 @@ def prepare_tailored_cv_for_job(
             conn.execute(
                 """
                 INSERT INTO applications (
-                    job_id, track_id, status, cv_pdf_path, form_answers_json, updated_at
+                    user_id, job_id, track_id, status, cv_pdf_path, form_answers_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(job_id, track_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, job_id, track_id) DO UPDATE SET
                     status = excluded.status,
                     cv_pdf_path = excluded.cv_pdf_path,
                     form_answers_json = excluded.form_answers_json,
                     updated_at = excluded.updated_at;
                 """,
-                (job_id, track.track_id, next_status, str(artifact.pdf_path), answers_json, now),
+                (
+                    user_id,
+                    job_id,
+                    track.track_id,
+                    next_status,
+                    str(artifact.pdf_path),
+                    answers_json,
+                    now,
+                ),
             )
         return artifact
     finally:

@@ -3,17 +3,27 @@ import {
   ActivityIcon,
   BriefcaseIcon,
   CompassIcon,
+  GraduationCapIcon,
   KanbanSquareIcon,
+  SearchIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
 
+import { CareerBankEditor } from "@/components/dashboard/career-bank-editor"
+
+import {
+  IngestProgressDrawer,
+  useLiveIngest,
+} from "@/components/dashboard/ingest-progress-drawer"
 import { KanbanBoard } from "@/components/dashboard/kanban-board"
 import { KeywordScoringEditor } from "@/components/dashboard/keyword-scoring-editor"
 import { OffersWorkbench } from "@/components/dashboard/offers-workbench"
 import { ScrapersPanel } from "@/components/dashboard/scrapers-panel"
 import { TopBar } from "@/components/dashboard/top-bar"
+import { UserPicker } from "@/components/dashboard/user-picker"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import {
   Empty,
@@ -22,26 +32,57 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
+import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Toaster, toast } from "@/components/ui/toast"
 import {
   type JobDetailResponse,
   type JobListItem,
   type KanbanApplicationItem,
-  type ScoreGrade,
   type ScraperHealthResponse,
   type TrackSummary,
-  fetchApplications,
-  fetchJobDetail,
-  fetchJobs,
+  type UserSummary,
   fetchScraperHealth,
-  fetchTracks,
-  runBatchScoring,
+  fetchUserApplications,
+  fetchUserJobDetail,
+  fetchUserJobs,
+  fetchUserTracks,
+  fetchUsers,
 } from "@/lib/api"
 
-type ActiveTab = "offers" | "kanban" | "scoring" | "scrapers"
+type ActiveTab = "offers" | "kanban" | "scoring" | "career" | "scrapers"
+
+const USER_STORAGE_KEY = "jobhunter:selected_user_id"
+
+function readStoredUserId(): string | null {
+  try {
+    return window.localStorage.getItem(USER_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeStoredUserId(userId: string | null) {
+  try {
+    if (userId) {
+      window.localStorage.setItem(USER_STORAGE_KEY, userId)
+    } else {
+      window.localStorage.removeItem(USER_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
 
 export function App() {
+  const [users, setUsers] = React.useState<UserSummary[]>([])
+  const [usersLoading, setUsersLoading] = React.useState(true)
+  const [usersError, setUsersError] = React.useState<string | null>(null)
+  const [selectedUserId, setSelectedUserId] = React.useState<string | null>(() =>
+    readStoredUserId()
+  )
+  const [showUserPicker, setShowUserPicker] = React.useState(false)
+
   const [activeTab, setActiveTab] = React.useState<ActiveTab>("offers")
   const [tracks, setTracks] = React.useState<TrackSummary[]>([])
   const [selectedTrackId, setSelectedTrackId] = React.useState<string | null>(null)
@@ -52,7 +93,9 @@ export function App() {
   const [applications, setApplications] = React.useState<KanbanApplicationItem[]>([])
 
   const [search, setSearch] = React.useState("")
-  const [gradeFilter, setGradeFilter] = React.useState<ScoreGrade | "all">("all")
+  const [sourceFilter, setSourceFilter] = React.useState("all")
+  const [maxAgeDays, setMaxAgeDays] = React.useState("all")
+  const [minLexicalScore, setMinLexicalScore] = React.useState("")
   const [prefilterOnly, setPrefilterOnly] = React.useState(true)
 
   const [selectedJobId, setSelectedJobId] = React.useState<number | null>(null)
@@ -61,23 +104,70 @@ export function App() {
     data: JobDetailResponse | null
   }>({ key: null, data: null })
 
-  const [bootLoading, setBootLoading] = React.useState(true)
+  const [bootLoading, setBootLoading] = React.useState(false)
   const [jobsLoading, setJobsLoading] = React.useState(false)
-  const [batchScoring, setBatchScoring] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
+  const [usersTick, setUsersTick] = React.useState(0)
+
+  const activeUser = React.useMemo(
+    () => users.find((u) => u.user_id === selectedUserId) ?? null,
+    [users, selectedUserId]
+  )
 
   const activeTrack = React.useMemo(
     () => tracks.find((t) => t.track_id === selectedTrackId) ?? null,
     [tracks, selectedTrackId]
   )
 
+  const availableSources = React.useMemo(() => {
+    const set = new Set<string>()
+    for (const ingestor of health?.ingestors ?? []) {
+      set.add(ingestor.ingestor_id)
+    }
+    for (const item of jobs) {
+      if (item.job.source_id) set.add(item.job.source_id)
+    }
+    set.add("manual")
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [health, jobs])
+
   const activeDetailKey =
-    selectedJobId != null ? `${selectedJobId}:${selectedTrackId ?? "all"}` : null
+    activeUser && selectedJobId != null
+      ? `${activeUser.user_id}:${selectedJobId}:${selectedTrackId ?? "all"}`
+      : null
 
   React.useEffect(() => {
     let cancelled = false
-    Promise.all([fetchTracks(), fetchScraperHealth()])
+    fetchUsers()
+      .then((userList) => {
+        if (cancelled) return
+        setUsers(userList)
+        setUsersError(null)
+        setSelectedUserId((current) => {
+          if (current && userList.some((u) => u.user_id === current)) {
+            return current
+          }
+          writeStoredUserId(null)
+          return null
+        })
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setUsersError(err instanceof Error ? err.message : "No se pudo conectar con la API.")
+      })
+      .finally(() => {
+        if (!cancelled) setUsersLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [usersTick])
+
+  React.useEffect(() => {
+    if (!activeUser || showUserPicker) return
+    let cancelled = false
+    Promise.all([fetchUserTracks(activeUser.user_id), fetchScraperHealth()])
       .then(([trackList, scraperHealth]) => {
         if (cancelled) return
         setTracks(trackList)
@@ -87,7 +177,8 @@ export function App() {
           if (current && trackList.some((t) => t.track_id === current)) {
             return current
           }
-          return trackList[0]?.track_id ?? null
+          const defaultTrack = trackList.find((t) => t.is_default) ?? trackList[0]
+          return defaultTrack?.track_id ?? null
         })
       })
       .catch((err: unknown) => {
@@ -100,20 +191,29 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [refreshTick])
+  }, [activeUser, refreshTick, showUserPicker])
 
   React.useEffect(() => {
-    if (bootLoading) return
+    if (!activeUser || showUserPicker || bootLoading) return
     let cancelled = false
+
+    const parsedMaxAge = maxAgeDays !== "all" ? Number.parseInt(maxAgeDays, 10) : undefined
+    const parsedMinScore =
+      minLexicalScore.trim() !== "" && !Number.isNaN(Number(minLexicalScore))
+        ? Number(minLexicalScore)
+        : undefined
+
     Promise.all([
-      fetchJobs({
+      fetchUserJobs(activeUser.user_id, {
         track_id: selectedTrackId ?? undefined,
         prefilter_only: selectedTrackId ? prefilterOnly : undefined,
-        grade: selectedTrackId && gradeFilter !== "all" ? gradeFilter : undefined,
+        source_id: sourceFilter !== "all" ? sourceFilter : undefined,
+        max_age_days: Number.isFinite(parsedMaxAge) ? parsedMaxAge : undefined,
+        min_lexical_score: parsedMinScore,
         search: search.trim() || undefined,
         limit: 100,
       }),
-      fetchApplications(selectedTrackId ?? undefined),
+      fetchUserApplications(activeUser.user_id, selectedTrackId ?? undefined),
     ])
       .then(([jobsRes, appsRes]) => {
         if (cancelled) return
@@ -138,12 +238,23 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [bootLoading, gradeFilter, prefilterOnly, refreshTick, search, selectedTrackId])
+  }, [
+    activeUser,
+    bootLoading,
+    maxAgeDays,
+    minLexicalScore,
+    prefilterOnly,
+    refreshTick,
+    search,
+    selectedTrackId,
+    showUserPicker,
+    sourceFilter,
+  ])
 
   React.useEffect(() => {
-    if (selectedJobId == null || activeDetailKey == null) return
+    if (!activeUser || selectedJobId == null || activeDetailKey == null) return
     let cancelled = false
-    fetchJobDetail(selectedJobId, selectedTrackId ?? undefined)
+    fetchUserJobDetail(activeUser.user_id, selectedJobId, selectedTrackId ?? undefined)
       .then((detail) => {
         if (!cancelled) setDetailState({ key: activeDetailKey, data: detail })
       })
@@ -159,36 +270,42 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [activeDetailKey, refreshTick, selectedJobId, selectedTrackId])
+  }, [activeDetailKey, activeUser, refreshTick, selectedJobId, selectedTrackId])
+
+  const handleSelectUser = (userId: string) => {
+    writeStoredUserId(userId)
+    setSelectedUserId(userId)
+    setShowUserPicker(false)
+    setBootLoading(true)
+    setSelectedTrackId(null)
+    setSelectedJobId(null)
+    setDetailState({ key: null, data: null })
+    setSourceFilter("all")
+    setMaxAgeDays("all")
+    setMinLexicalScore("")
+    setSearch("")
+  }
 
   const triggerRefresh = React.useCallback(async () => {
     setJobsLoading(true)
     setRefreshTick((tick) => tick + 1)
+    setUsersTick((tick) => tick + 1)
   }, [])
 
-  const handleBatchScore = async () => {
-    setBatchScoring(true)
-    try {
-      const result = await runBatchScoring(25)
-      toast.add({
-        title: `Evaluación completada (${result.scored_matches})`,
-        description:
-          result.scored_matches > 0
-            ? "Se actualizaron los grados ATS y palabras clave."
-            : "No había ofertas pendientes para calificar.",
-        type: "success",
-      })
-      await triggerRefresh()
-    } catch (err) {
-      toast.add({
-        title: "Error en evaluación en lote",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      })
-    } finally {
-      setBatchScoring(false)
-    }
-  }
+  const ingest = useLiveIngest({
+    userId: !showUserPicker && activeUser ? activeUser.user_id : null,
+    onCompleted: triggerRefresh,
+  })
+
+  const handleUserUpdated = React.useCallback((updated: UserSummary) => {
+    setUsers((prev) => prev.map((item) => (item.user_id === updated.user_id ? updated : item)))
+    setRefreshTick((tick) => tick + 1)
+  }, [])
+
+  const handleManualOfferCreated = React.useCallback(async (jobId: number) => {
+    setSelectedJobId(jobId)
+    setRefreshTick((tick) => tick + 1)
+  }, [])
 
   const handleInspectFromKanban = (jobId: number, trackId: string) => {
     setSelectedTrackId(trackId)
@@ -196,8 +313,21 @@ export function App() {
     setActiveTab("offers")
   }
 
-  const handleSelectJob = (jobId: number) => {
-    setSelectedJobId(jobId)
+  if (showUserPicker || !activeUser) {
+    return (
+      <Toaster>
+        <UserPicker
+          users={users}
+          loading={usersLoading}
+          error={usersError}
+          onSelectUser={handleSelectUser}
+          onRetry={() => {
+            setUsersLoading(true)
+            setUsersTick((t) => t + 1)
+          }}
+        />
+      </Toaster>
+    )
   }
 
   const detailLoading = activeDetailKey !== null && detailState.key !== activeDetailKey
@@ -208,18 +338,48 @@ export function App() {
     <Toaster>
       <div className="flex min-h-svh flex-col bg-background">
         <TopBar
+          users={users}
+          activeUser={activeUser}
+          onSelectUser={handleSelectUser}
+          onOpenUserPicker={() => {
+            setUsersLoading(true)
+            setUsersTick((t) => t + 1)
+            setShowUserPicker(true)
+          }}
           tracks={tracks}
           selectedTrackId={selectedTrackId}
           onSelectTrack={setSelectedTrackId}
           health={health}
-          batchScoring={batchScoring}
           refreshing={bootLoading || jobsLoading}
-          onRunBatchScore={() => void handleBatchScore()}
           onRefresh={() => void triggerRefresh()}
           onOpenScrapersTab={() => setActiveTab("scrapers")}
+          searchSlot={
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={ingest.starting}
+              onClick={() => {
+                if (ingest.isRunning) {
+                  ingest.setPanelOpen(true)
+                } else {
+                  void ingest.start({ trackId: selectedTrackId })
+                }
+              }}
+            >
+              {ingest.isRunning ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <SearchIcon data-icon="inline-start" />
+              )}
+              {ingest.isRunning ? `Buscando (${ingest.progress}%)` : "Buscar ofertas"}
+            </Button>
+          }
         />
 
         <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6">
+          <IngestProgressDrawer controller={ingest} />
+
           {loadError && (
             <Alert variant="destructive">
               <AlertTitle>Error de conexión con el servidor</AlertTitle>
@@ -234,6 +394,7 @@ export function App() {
                 next === "offers" ||
                 next === "kanban" ||
                 next === "scoring" ||
+                next === "career" ||
                 next === "scrapers"
               ) {
                 setActiveTab(next)
@@ -258,7 +419,11 @@ export function App() {
                 </TabsTrigger>
                 <TabsTrigger value="scoring">
                   <SlidersHorizontalIcon />
-                  Palabras y Pesos
+                  Filtros y Pesos
+                </TabsTrigger>
+                <TabsTrigger value="career">
+                  <GraduationCapIcon />
+                  Mi Carrera
                 </TabsTrigger>
                 <TabsTrigger value="scrapers">
                   <ActivityIcon />
@@ -291,9 +456,11 @@ export function App() {
                         <EmptyTitle>Todavía no configuraste ningún perfil de búsqueda</EmptyTitle>
                         <EmptyDescription>
                           Iniciá el onboarding con Hermes por Telegram o creá tu primer archivo
-                          YAML en <code className="font-mono">data/profiles/tracks/</code> tomando
-                          como base <code className="font-mono">app/examples/</code>. Apenas
-                          exista, aparecerá automáticamente acá.
+                          YAML en{" "}
+                          <code className="font-mono">
+                            data/users/{activeUser.user_id}/tracks/
+                          </code>{" "}
+                          tomando como base <code className="font-mono">app/examples/</code>.
                         </EmptyDescription>
                       </EmptyHeader>
                     </Empty>
@@ -301,27 +468,37 @@ export function App() {
                 </Card>
               ) : (
                 <OffersWorkbench
+                  userId={activeUser.user_id}
+                  user={activeUser}
+                  tracks={tracks}
                   items={jobs}
                   total={jobsTotal}
                   loading={bootLoading || jobsLoading}
                   activeTrack={activeTrack}
+                  availableSources={availableSources}
                   search={search}
                   onSearchChange={setSearch}
-                  gradeFilter={gradeFilter}
-                  onGradeFilterChange={setGradeFilter}
+                  sourceFilter={sourceFilter}
+                  onSourceFilterChange={setSourceFilter}
+                  maxAgeDays={maxAgeDays}
+                  onMaxAgeDaysChange={setMaxAgeDays}
+                  minLexicalScore={minLexicalScore}
+                  onMinLexicalScoreChange={setMinLexicalScore}
                   prefilterOnly={prefilterOnly}
                   onPrefilterOnlyChange={setPrefilterOnly}
                   selectedJobId={selectedJobId}
-                  onSelectJob={handleSelectJob}
+                  onSelectJob={setSelectedJobId}
                   selectedDetail={visibleDetail}
                   detailLoading={detailLoading}
                   onMutated={triggerRefresh}
+                  onManualOfferCreated={handleManualOfferCreated}
                 />
               )}
             </TabsContent>
 
             <TabsContent value="kanban" className="pt-2">
               <KanbanBoard
+                userId={activeUser.user_id}
                 items={applications}
                 loading={bootLoading || jobsLoading}
                 onInspectOffer={handleInspectFromKanban}
@@ -330,11 +507,29 @@ export function App() {
             </TabsContent>
 
             <TabsContent value="scoring" className="pt-2">
-              <KeywordScoringEditor activeTrack={activeTrack} onSaved={triggerRefresh} />
+              <KeywordScoringEditor
+                user={activeUser}
+                activeTrack={activeTrack}
+                onSaved={triggerRefresh}
+                onUserUpdated={handleUserUpdated}
+              />
+            </TabsContent>
+
+            <TabsContent value="career" className="pt-2">
+              <CareerBankEditor key={activeUser.user_id} user={activeUser} />
             </TabsContent>
 
             <TabsContent value="scrapers" className="pt-2">
-              <ScrapersPanel health={health} loading={bootLoading} />
+              <ScrapersPanel
+                health={health}
+                loading={bootLoading}
+                isRunning={ingest.isRunning}
+                runningIngestorId={ingest.activeIngestorId}
+                onRunAll={() => void ingest.start({ trackId: selectedTrackId })}
+                onRunIngestor={(ingestorId) =>
+                  void ingest.start({ trackId: selectedTrackId, ingestorIds: [ingestorId] })
+                }
+              />
             </TabsContent>
           </Tabs>
         </main>

@@ -1,11 +1,12 @@
+import * as React from "react"
 import {
   ActivityIcon,
   BriefcaseBusinessIcon,
   MonitorIcon,
   MoonIcon,
   RefreshCwIcon,
-  SparklesIcon,
   SunIcon,
+  UsersIcon,
 } from "lucide-react"
 
 import { useTheme } from "@/components/theme-provider"
@@ -21,39 +22,50 @@ import {
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import type { ScraperHealthResponse, TrackSummary } from "@/lib/api"
+import type { ScraperHealthResponse, TrackSummary, UserSummary } from "@/lib/api"
 
 interface TopBarProps {
+  users: UserSummary[]
+  activeUser: UserSummary
+  onSelectUser: (userId: string) => void
+  onOpenUserPicker: () => void
   tracks: TrackSummary[]
   selectedTrackId: string | null
   onSelectTrack: (trackId: string | null) => void
   health: ScraperHealthResponse | null
-  batchScoring: boolean
   refreshing: boolean
-  onRunBatchScore: () => void
   onRefresh: () => void
   onOpenScrapersTab: () => void
+  /** Slot para el botón principal "Buscar ofertas" con progreso en vivo (SSE). */
+  searchSlot?: React.ReactNode
 }
 
 const ALL_TRACKS_VALUE = "__all__"
+const SWITCH_USER_SCREEN_VALUE = "__picker__"
 
 export function TopBar({
+  users,
+  activeUser,
+  onSelectUser,
+  onOpenUserPicker,
   tracks,
   selectedTrackId,
   onSelectTrack,
   health,
-  batchScoring,
   refreshing,
-  onRunBatchScore,
   onRefresh,
   onOpenScrapersTab,
+  searchSlot,
 }: TopBarProps) {
   const { theme, setTheme } = useTheme()
 
-  const activeTrack = tracks.find((t) => t.track_id === selectedTrackId) ?? null
-  const pendingCount = activeTrack
-    ? activeTrack.pending_score_count
-    : tracks.reduce((sum, item) => sum + item.pending_score_count, 0)
+  const userSelectItems = [
+    ...users.map((user) => ({
+      label: user.display_name,
+      value: user.user_id,
+    })),
+    { label: "Cambiar usuario…", value: SWITCH_USER_SCREEN_VALUE },
+  ]
 
   const trackSelectItems = [
     { label: "Todos los perfiles", value: ALL_TRACKS_VALUE },
@@ -89,12 +101,39 @@ export function TopBar({
               job-hunter
             </h1>
             <p className="truncate text-xs text-muted-foreground">
-              Centro personal de ofertas, CVs verificados y seguimiento
+              Búsqueda multi-portal, filtros claros y seguimiento
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Select
+            items={userSelectItems}
+            value={activeUser.user_id}
+            onValueChange={(value) => {
+              if (!value) return
+              if (value === SWITCH_USER_SCREEN_VALUE) {
+                onOpenUserPicker()
+              } else if (value !== activeUser.user_id) {
+                onSelectUser(value)
+              }
+            }}
+          >
+            <SelectTrigger className="w-44" aria-label="Cambiar de usuario">
+              <UsersIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectGroup>
+                {userSelectItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+
           {tracks.length > 0 && (
             <Select
               items={trackSelectItems}
@@ -107,7 +146,7 @@ export function TopBar({
                 }
               }}
             >
-              <SelectTrigger className="w-56" aria-label="Seleccionar perfil de búsqueda">
+              <SelectTrigger className="w-52" aria-label="Seleccionar perfil de búsqueda">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
@@ -122,21 +161,7 @@ export function TopBar({
             </Select>
           )}
 
-          {tracks.length > 0 && (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={batchScoring || pendingCount === 0}
-              onClick={onRunBatchScore}
-            >
-              {batchScoring ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <SparklesIcon data-icon="inline-start" />
-              )}
-              {pendingCount > 0 ? `Evaluar pendientes (${pendingCount})` : "Todo evaluado"}
-            </Button>
-          )}
+          {searchSlot}
 
           <Button
             size="sm"

@@ -19,6 +19,7 @@ VALID_WEEKDAYS = frozenset({"mon", "tue", "wed", "thu", "fri", "sat", "sun"})
 TrackSlug = Annotated[str, Field(pattern=TRACK_SLUG_RE)]
 EvidenceId = Annotated[str, Field(pattern=EVIDENCE_ID_RE)]
 UtcTimeStr = Annotated[str, Field(pattern=HHMM_UTC_RE)]
+ExperienceLevel = Literal["any", "junior", "mid", "senior"]
 
 
 def _utc_now() -> datetime:
@@ -79,8 +80,16 @@ class ModelTaskRole(StrEnum):
 
 
 # ---------------------------------------------------------------------------
-# Dynamic multi-profile (1..N) search tracks
+# Dynamic multi-user (0..N) & multi-profile (1..N) search tracks
 # ---------------------------------------------------------------------------
+
+
+class UserProfile(StrictModel):
+    schema_version: Literal[1] = 1
+    user_id: TrackSlug
+    display_name: str = Field(min_length=1)
+    cv_enabled: bool = True
+    default_max_active_days: int = Field(default=14, ge=1, le=365)
 
 
 class SalaryExpectation(StrictModel):
@@ -122,7 +131,12 @@ class LexicalScoringConfig(StrictModel):
     enforce_locations: bool = False
     required_keywords_mode: Literal["all", "any"] = "all"
     max_active_days: int = Field(default=14, ge=1, le=365)
+    enforce_max_active_days: bool = False
     max_freshness_score: float = Field(default=5.0, ge=0.0, le=25.0)
+    max_years_experience: int | None = Field(default=None, ge=0, le=30)
+    experience_years_mode: Literal["discard", "penalize"] = "discard"
+    experience_years_penalty: float = Field(default=-5.0, ge=-20.0, le=0.0)
+    apply_experience_filter_by_source: dict[str, bool] = Field(default_factory=dict)
 
     @field_validator("keyword_weights")
     @classmethod
@@ -167,6 +181,9 @@ class TrackProfile(StrictModel):
     track_id: TrackSlug
     display_name: str = ""
     enabled: bool = False
+    is_default: bool = False
+    cv_enabled: bool | None = None
+    experience_level: ExperienceLevel = "any"
     search_queries: list[str] = Field(default_factory=list)
     target_roles: list[str] = Field(default_factory=list)
     required_keywords: list[str] = Field(default_factory=list)

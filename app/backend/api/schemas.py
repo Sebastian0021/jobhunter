@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ConfigDict, Field
 
 from app.shared.contracts import (
     ApplicationStatus,
     CvSettings,
+    ExperienceLevel,
     LexicalMatchBreakdown,
     LexicalScoringConfig,
     SalaryExpectation,
@@ -53,10 +54,36 @@ class ScraperHealthResponse(ApiModel):
     ingestors: list[IngestorHealthItem] = Field(default_factory=list)
 
 
+class UserSummary(ApiModel):
+    user_id: TrackSlug
+    display_name: str
+    cv_enabled: bool = True
+    default_max_active_days: int = Field(default=14, ge=1, le=365)
+    tracks_count: int = Field(default=0, ge=0)
+    active_tracks_count: int = Field(default=0, ge=0)
+    matched_jobs_count: int = Field(default=0, ge=0)
+    applications_count: int = Field(default=0, ge=0)
+
+
+class UsersListResponse(ApiModel):
+    users: list[UserSummary] = Field(default_factory=list)
+
+
+class UserUpdateRequest(ApiModel):
+    display_name: str | None = Field(default=None, min_length=1)
+    cv_enabled: bool | None = None
+    default_max_active_days: int | None = Field(default=None, ge=1, le=365)
+
+
 class TrackSummary(ApiModel):
     track_id: TrackSlug
     display_name: str
     enabled: bool
+    is_default: bool = False
+    cv_enabled: bool | None = None
+    effective_cv_enabled: bool = True
+    experience_level: ExperienceLevel = "any"
+    ingestors: list[str] = Field(default_factory=list)
     target_roles: list[str] = Field(default_factory=list)
     locations: list[str] = Field(default_factory=list)
     work_modes: list[WorkMode] = Field(default_factory=list)
@@ -129,6 +156,7 @@ class JobsListResponse(ApiModel):
 class JobDetailResponse(ApiModel):
     job: JobSummaryView
     description_raw: str
+    contact_email: str | None = None
     matches: list[TrackMatchView] = Field(default_factory=list)
     applications: list[ApplicationSummaryView] = Field(default_factory=list)
 
@@ -179,6 +207,13 @@ class ApplicationUpdateRequest(ApiModel):
 class TrackScoringConfigView(ApiModel):
     track_id: TrackSlug
     display_name: str
+    enabled: bool = False
+    is_default: bool = False
+    cv_enabled: bool | None = None
+    effective_cv_enabled: bool = True
+    experience_level: ExperienceLevel = "any"
+    ingestors: list[str] = Field(default_factory=list)
+    available_ingestors: list[str] = Field(default_factory=list)
     search_queries: list[str] = Field(default_factory=list)
     target_roles: list[str] = Field(default_factory=list)
     required_keywords: list[str] = Field(default_factory=list)
@@ -189,6 +224,12 @@ class TrackScoringConfigView(ApiModel):
 
 
 class TrackScoringUpdateRequest(ApiModel):
+    display_name: str | None = Field(default=None, min_length=1)
+    enabled: bool | None = None
+    is_default: bool | None = None
+    cv_enabled: bool | None = None
+    experience_level: ExperienceLevel | None = None
+    ingestors: list[str] | None = None
     search_queries: list[str] = Field(default_factory=list)
     target_roles: list[str] = Field(default_factory=list)
     required_keywords: list[str] = Field(default_factory=list)
@@ -201,3 +242,151 @@ class TrackScoringUpdateRequest(ApiModel):
 class TrackScoringUpdateResponse(ApiModel):
     config: TrackScoringConfigView
     recalculated_matches: int = Field(default=0, ge=0)
+    passed_matches: int = Field(default=0, ge=0)
+
+
+class RejectJobRequest(ApiModel):
+    track_id: TrackSlug | None = None
+
+
+class RejectJobResponse(ApiModel):
+    user_id: TrackSlug
+    job_id: int = Field(ge=1)
+    rejected: bool = True
+
+
+class ManualOfferRequest(ApiModel):
+    title: str = Field(min_length=1)
+    company: str = Field(min_length=1)
+    url: str = Field(min_length=1)
+    description: str = ""
+    location: str | None = None
+    source_label: str = Field(default="manual", min_length=1)
+    published_at: datetime | None = None
+    track_id: TrackSlug | None = None
+
+
+class CleanupRequest(ApiModel):
+    track_id: TrackSlug | None = None
+    max_days_override: int | None = Field(default=None, ge=1, le=365)
+
+
+class CleanupResponse(ApiModel):
+    user_id: TrackSlug
+    removed_matches: int = Field(default=0, ge=0)
+    removed_orphan_jobs: int = Field(default=0, ge=0)
+    protected_kept: int = Field(default=0, ge=0)
+
+
+class IngestRunRequest(ApiModel):
+    track_id: TrackSlug | None = None
+    ingestor_ids: list[str] | None = None
+    clean_before: bool = True
+    recalculate_after: bool = True
+
+
+class IngestProgressEventView(ApiModel):
+    stage: Literal[
+        "cleaning",
+        "scraping",
+        "ingestor_done",
+        "recalculating",
+        "done",
+        "error",
+        "idle",
+    ]
+    message: str
+    ingestor_id: str | None = None
+    current: int = Field(default=0, ge=0)
+    total: int = Field(default=0, ge=0)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    timestamp: datetime
+
+
+class IngestRunStatusView(ApiModel):
+    run_id: str | None = None
+    user_id: TrackSlug
+    status: Literal["idle", "running", "completed", "error"] = "idle"
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    track_id: TrackSlug | None = None
+    ingestor_ids: list[str] | None = None
+    current: int = Field(default=0, ge=0)
+    total: int = Field(default=0, ge=0)
+    last_event: IngestProgressEventView | None = None
+    events_count: int = Field(default=0, ge=0)
+    error_message: str | None = None
+
+
+class SummaryFactInput(ApiModel):
+    evidence_id: str | None = None
+    statement: str
+    tags: list[str] = Field(default_factory=list)
+
+
+class ExperienceHighlightInput(ApiModel):
+    evidence_id: str | None = None
+    text: str
+    metrics: list[str] = Field(default_factory=list)
+
+
+class ExperienceEntryInput(ApiModel):
+    evidence_id: str | None = None
+    organization: str
+    role: str
+    start_date: str
+    end_date: str = "present"
+    location: str = ""
+    tags: list[str] = Field(default_factory=list)
+    highlights: list[ExperienceHighlightInput] = Field(default_factory=list)
+
+
+class EducationEntryInput(ApiModel):
+    evidence_id: str | None = None
+    institution: str
+    degree: str
+    area: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class SkillGroupInput(ApiModel):
+    evidence_id: str | None = None
+    category: str
+    items: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+
+
+class CertificationEntryInput(ApiModel):
+    evidence_id: str | None = None
+    name: str
+    issuer: str = ""
+    date: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class LanguageEntryInput(ApiModel):
+    evidence_id: str | None = None
+    language: str
+    proficiency: str = ""
+
+
+class ProjectEntryInput(ApiModel):
+    evidence_id: str | None = None
+    name: str
+    summary: str = ""
+    url: str = ""
+    tags: list[str] = Field(default_factory=list)
+    highlights: list[ExperienceHighlightInput] = Field(default_factory=list)
+
+
+class MasterFactsUpdateRequest(ApiModel):
+    schema_version: Literal[1] = 1
+    summary_facts: list[SummaryFactInput] = Field(default_factory=list)
+    experience: list[ExperienceEntryInput] = Field(default_factory=list)
+    education: list[EducationEntryInput] = Field(default_factory=list)
+    skills: list[SkillGroupInput] = Field(default_factory=list)
+    certifications: list[CertificationEntryInput] = Field(default_factory=list)
+    languages: list[LanguageEntryInput] = Field(default_factory=list)
+    projects: list[ProjectEntryInput] = Field(default_factory=list)

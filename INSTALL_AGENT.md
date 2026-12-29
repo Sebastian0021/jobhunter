@@ -4,14 +4,15 @@
 
 ## Reglas de Seguridad Obligatorias para el Agente Instalador
 
-1. **Nunca sobrescribas datos existentes:** no pises `.env`, `data/config.yaml`, `data/jobs.sqlite` ni `data/profiles/` si ya existen.
-2. **Aislamiento de entornos:** todas las dependencias viven dentro del repositorio (`.venv/` vía `uv` y `app/frontend/node_modules/` vía `pnpm`). No instales paquetes globales de Python ni Node.
-3. **Cero PII en LLMs o YAML:** los datos personales del candidato (`CANDIDATE_*`) se guardan exclusivamente en `.env` (permisos `0600`) para inyección local por CLI en RenderCV. Nunca los escribas en `data/profiles/*.yaml` ni los incluyas en prompts enviados a modelos.
-4. **Cumplimiento ToS y runtime:**
+1. **Nunca sobrescribas datos existentes:** no pises `.env`, `data/config.yaml`, `data/jobs.sqlite` ni `data/users/` si ya existen.
+2. **Formato único oficial YAML:** toda configuración de usuarios, bancos de carrera y perfiles vive exclusivamente en YAML (`data/config.yaml` y `data/users/<user_id>/{user.yaml,master_facts.yaml,tracks/<slug>.yaml}`). No crees ni mantengas adaptadores JSON paralelos.
+3. **Aislamiento de entornos:** todas las dependencias viven dentro del repositorio (`.venv/` vía `uv` y `app/frontend/node_modules/` vía `pnpm`). No instales paquetes globales de Python ni Node.
+4. **Cero PII en LLMs o YAML:** los datos personales de cada usuario (`USER_<USER_ID>_CANDIDATE_*`, con fallback a `CANDIDATE_*`) se guardan exclusivamente en `.env` (permisos `0600`) para inyección local por CLI en RenderCV. Nunca los escribas en `data/users/**/*.yaml` ni los incluyas en prompts enviados a modelos.
+5. **Cumplimiento ToS y runtime:**
    - Runtime IA unificado en **Hermes Agent** con proveedor `opencode-go` (`OPENCODE_GO_API_KEY`).
    - Prohibidas variantes `Fast` de modelos y prohibido invocar `agy` CLI.
-   - Para LinkedIn, usar únicamente el conector guest público `linkedin_guest` (lectura HTML pública sin login, cookies ni automatización de navegador; prohibido *auto-apply* o automatización autenticada) o, opcionalmente, alertas por correo `imap_eml`.
-5. **Bloqueo *fail-closed* de Telegram:** configura siempre `TELEGRAM_ALLOWED_USERS=${TELEGRAM_OWNER_USER_ID}` y `GATEWAY_ALLOW_ALL_USERS=false`.
+   - Para LinkedIn, usar únicamente el conector guest público `linkedin_guest` (lectura HTML pública sin login, cookies ni automatización de navegador; exige `/jobs/view/<id>`, descarta `/company/`, usa `f_TPR` y fallback JSON-LD; prohibido *auto-apply*). `imap_eml` queda retirado del flujo operativo por defecto.
+6. **Bloqueo *fail-closed* de Telegram:** configura siempre `TELEGRAM_ALLOWED_USERS=${TELEGRAM_OWNER_USER_ID}` y `GATEWAY_ALLOW_ALL_USERS=false`.
 
 ---
 
@@ -52,11 +53,12 @@ Qué hace esto automáticamente:
 - Crea `.venv/` con `uv` e instala dependencias Python (incluyendo `rendercv[full]` y caché Typst 100% offline en `.venv/share/typst-cache/`).
 - Instala `app/frontend/node_modules/` con `pnpm` y compila el Dashboard Web en `app/frontend/dist/`.
 - Crea `.env` desde `.env.example` y `data/config.yaml` desde `app/examples/config.yaml.example` (solo si no existían).
-- Copia (modo `copy`, no symlinks, para que `Path.rglob("SKILL.md")` de Hermes las descubra) las 4 skills de producción en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*` y los 2 scripts *zero-token* en `${HERMES_HOME:-$HOME/.hermes}/scripts/job-hunter-{ingest,db-backup}.sh`:
-  - `job-hunter-profile-onboarding`
-  - `job-hunter-ats-scorer`
-  - `job-hunter-cv-tailor-rendercv`
-  - `job-hunter-career-optimizer`
+- Copia (modo `copy`, no symlinks, para que `Path.rglob("SKILL.md")` de Hermes las descubra) las 4 skills sincronizadas en `${HERMES_HOME:-$HOME/.hermes}/skills/job-hunter-*` y los 2 scripts *zero-token* en `${HERMES_HOME:-$HOME/.hermes}/scripts/job-hunter-{ingest,db-backup}.sh`:
+  - `job-hunter-profile-onboarding` — entrevista guiada en 3–4 rondas para dar de alta usuarios (`data/users/<user_id>/`), `master_facts.yaml` y `tracks/<slug>.yaml`.
+  - `job-hunter-ats-scorer` — evaluación ATS **opcional bajo demanda** (no es obligatoria para el ranking léxico diario \$0).
+  - `job-hunter-cv-tailor-rendercv` — tailoring anti-alucinación **opcional por usuario/perfil** según `cv_enabled`.
+  - `job-hunter-career-optimizer` — optimización periódica multi-usuario (`--user`) sobre `search_queries`, `experience_level`, `max_active_days` y `keyword_weights`.
+  - *(Además, en `app/skills/job-hunter-ops/` se incluye la 5ª skill **`job-hunter-ops`** pensada para instalarse de forma aislada en perfiles Hermes dedicados y bloqueados de usuarios no técnicos en Telegram: `top`, `stats`, `ingest`, `apply`, `reject`, `clean`, links obligatorios, confirmación previa y cero SQL.)*
 - Genera `data/hermes/cron-manifest.json` y `data/hermes/telegram-gateway.json` leyendo los modelos configurados en `data/config.yaml`.
 
 ---
@@ -110,8 +112,8 @@ rm -f /tmp/jh_env.json
      ./scripts/bootstrap-hermes.sh --apply-crons
      ```
    - `job-hunter-ingest`: modo `--no-agent` (0 tokens) vía `~/.hermes/scripts/job-hunter-ingest.sh`, ejecuta ingesta y prefiltro \$0 (y envía pings `/start`, éxito o `/fail` a `HEALTHCHECKS_PING_URL` si está configurado).
-   - `job-hunter-daily-digest`: ejecuta scoring pendiente (modelo `scoring`) y entrega digest diario por perfil en Telegram (modelo `telegram_chat`).
-   - `job-hunter-career-optimizer`: análisis semanal con skill `job-hunter-career-optimizer` (modelo `optimizer`) y botones inline de aprobación validados contra `TELEGRAM_OWNER_USER_ID`.
+   - `job-hunter-daily-digest`: entrega el resumen diario por usuario/perfil en Telegram (`ats-scorer` es opcional y solo bajo demanda).
+   - `job-hunter-career-optimizer`: análisis semanal multi-usuario con skill `job-hunter-career-optimizer` (modelo `optimizer`) y botones inline de aprobación validados contra `TELEGRAM_OWNER_USER_ID`.
    - `job-hunter-db-backup`: modo `--no-agent` (0 tokens) vía `~/.hermes/scripts/job-hunter-db-backup.sh`, ejecuta respaldo online seguro de SQLite WAL (`sqlite3.Connection.backup()` + `PRAGMA integrity_check` + rotación).
 
 ---
@@ -122,7 +124,7 @@ Elige el modo de despliegue según el entorno del usuario:
 
 ### Opción A — Ejecución local aislada (`.venv/` + `uvicorn`) — *Recomendada cuando Hermes corre en el mismo host*
 
-Arranca el servidor FastAPI (sirve tanto `/api/*` como la SPA compilada en `app/frontend/dist/`, y puede invocar directamente al binario `hermes` del host cuando el usuario hace clic en *Score* o *Preparar CV* en el navegador):
+Arranca el servidor FastAPI (sirve tanto `/api/*` como la SPA compilada en `app/frontend/dist/`, y puede invocar directamente al binario `hermes` del host cuando el usuario usa acciones opcionales de IA):
 
 ```bash
 .venv/bin/uvicorn app.backend.api.main:app --host 127.0.0.1 --port 8000
@@ -137,7 +139,7 @@ docker compose up -d --build
 # (o bien: ./scripts/bootstrap-hermes.sh --docker)
 ```
 
-> **Nota sobre botones IA en Docker:** el contenedor `job-hunter` no incluye el binario `hermes` instalado adentro. En modo Docker funcionan el Dashboard, la exploración, el Kanban, la descarga de PDFs ya generados, los crons del host (que comparten `./data`), los backups y Uptime Kuma; si querés disparar *Score* o *Preparar CV* en 1 clic desde el navegador con `LLM_PROVIDER=hermes`, usá la **Opción A** (local en el mismo host que Hermes).
+> **Nota sobre botones IA en Docker:** el contenedor `job-hunter` no incluye el binario `hermes` instalado adentro. En modo Docker funcionan el Dashboard multi-usuario (*"¿Quién sos?"*), la búsqueda en vivo **SSE**, la limpieza automática, **Mi Carrera**, **Filtros y Pesos**, el Kanban, las ofertas manuales, la descarga de PDFs ya generados, los crons del host (que comparten `./data`), los backups y Uptime Kuma.
 
 - Dashboard Web + API: `http://127.0.0.1:8000`
 - Uptime Kuma v2: `http://127.0.0.1:3001`
@@ -159,16 +161,23 @@ Para disparar un respaldo manual seguro de la base SQLite WAL en cualquier momen
 
 ---
 
-## Paso 6 — Iniciar el Onboarding en Telegram (`0 → 1..N` perfiles)
+## Paso 6 — Iniciar el Onboarding en Telegram (`0 → 1..N` usuarios y perfiles)
 
 Una vez que `check-setup` reporte `"next_step": "run_telegram_onboarding"` (o `"ready"`):
 1. Abre conversación con el propietario en Telegram usando la skill **`job-hunter-profile-onboarding`**.
-2. Construye mediante entrevista guiada (en el idioma del usuario):
-   - `data/profiles/master_facts.yaml` (hechos verificables `[EVIDENCE:...]`, cero PII).
-   - `1..N` perfiles dinámicos en `data/profiles/tracks/<slug>.yaml` (incluyendo `search_queries`, `dealbreakers` y `lexical_scoring.keyword_weights`).
+2. Construye mediante entrevista guiada de 3–4 rondas (en el idioma del usuario):
+   - `data/users/<user_id>/user.yaml` (`display_name`, `cv_enabled`, `default_max_active_days`; o vía `.venv/bin/python -m app.hermes.cli user create ...`).
+   - `data/users/<user_id>/master_facts.yaml` (hechos verificables `[EVIDENCE:...]`, cero PII; editable luego en la pestaña **Mi Carrera**).
+   - `1..N` perfiles dinámicos en `data/users/<user_id>/tracks/<slug>.yaml` (incluyendo `is_default`, `experience_level`, `max_years_experience`, `max_active_days`, `enforce_locations`, `search_queries`, `dealbreakers` y `lexical_scoring.keyword_weights`).
    - Conectores activos en `data/config.yaml` según país e industria del usuario (`computrabajo`, `indeed_cffi`, `linkedin_guest`, `aeok`, etc.).
 3. Confirma con una prueba en seco sin escribir en base:
    ```bash
-   .venv/bin/python -m app.hermes.cli ingest --dry-run
+   .venv/bin/python -m app.hermes.cli user list
+   .venv/bin/python -m app.hermes.cli ingest --user <user_id> --dry-run
    ```
-4. Entrega al usuario el resumen de sus perfiles creados y el enlace al Dashboard Web (`http://127.0.0.1:8000`), donde podrá ver el desglose léxico de cada oferta y ajustar pesos en vivo desde la pestaña **Palabras y Pesos** (o recalcular por CLI con `.venv/bin/python -m app.hermes.cli recalculate-scores`).
+4. Entrega al usuario el enlace al Dashboard Web (`http://127.0.0.1:8000`), donde elegirá su perfil en **"¿Quién sos?"** y podrá:
+   - Disparar **Buscar ofertas** con barra de progreso y logs en tiempo real (**SSE**).
+   - Limpiar ofertas vencidas protegiendo el historial Kanban (`clean --user <user_id>` o botón **Limpiar vencidas**).
+   - Rechazar ofertas definitivamente (`permanent_rejects`) o cargar ofertas manuales.
+   - Gestionar su banco maestro en **Mi Carrera** y sus switches, reglas de experiencia y pesos en **Filtros y Pesos** (sección **Palabras y Pesos**, o por CLI con `recalculate-scores --user <user_id>`).
+   - Operar consultas diarias seguras desde Telegram mediante la skill **`job-hunter-ops`**.

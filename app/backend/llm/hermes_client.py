@@ -15,7 +15,12 @@ from typing import Any, Literal
 
 from app.backend.ingestors import IngestorRegistry
 from app.backend.ingestors.enrichment import enrich_job_description_in_db
-from app.shared.config import EnvSettings, RuntimeBundle, load_runtime_bundle
+from app.shared.config import (
+    USER_PII_ENV_KEY_RE,
+    EnvSettings,
+    RuntimeBundle,
+    load_runtime_bundle,
+)
 from app.shared.contracts import (
     FORBIDDEN_FAST_MODEL_RE,
     AtsScoreOutput,
@@ -93,12 +98,12 @@ def build_sanitized_subprocess_env(
     *,
     opencode_go_api_key: str = "",
 ) -> dict[str, str]:
-    """Strip CANDIDATE_* PII and unrelated credentials while keeping OpenCode Go / Hermes env."""
+    """Strip CANDIDATE_* / USER_*_CANDIDATE_* PII and unrelated secrets; keep Hermes env."""
     raw = os.environ if source_env is None else source_env
     cleaned: dict[str, str] = {}
     for key, value in raw.items():
         upper_key = key.upper()
-        if upper_key.startswith("CANDIDATE_"):
+        if upper_key.startswith("CANDIDATE_") or USER_PII_ENV_KEY_RE.match(upper_key):
             continue
         if upper_key in SCRUBBED_ENV_EXACT:
             continue
@@ -612,11 +617,11 @@ def score_pending_matches(
                 j.published_at
             FROM job_matches AS jm
             JOIN jobs AS j ON j.id = jm.job_id
-            WHERE jm.prefilter_passed = 1 AND jm.scored_at IS NULL
+            WHERE jm.user_id = ? AND jm.prefilter_passed = 1 AND jm.scored_at IS NULL
             ORDER BY COALESCE(jm.lexical_score, 0) DESC, j.published_at DESC, jm.id DESC
             LIMIT ?;
             """,
-            (limit,),
+            (bundle.user.user_id, limit),
         ).fetchall()
 
         scored = 0

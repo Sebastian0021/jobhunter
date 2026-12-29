@@ -8,47 +8,72 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from app.backend.api.ingest_runner import IngestAlreadyRunningError, IngestJobManager
 from app.backend.api.schemas import (
     ApplicationsListResponse,
     ApplicationUpdateRequest,
     BatchScoreRequest,
     BatchScoreResponse,
+    CleanupRequest,
+    CleanupResponse,
     CvHallucinationErrorResponse,
     HealthLivenessResponse,
+    IngestRunRequest,
+    IngestRunStatusView,
     JobDetailResponse,
     JobsListResponse,
     KanbanApplicationItem,
+    ManualOfferRequest,
+    MasterFactsUpdateRequest,
     PrepareCvResponse,
     QaViolationView,
+    RejectJobRequest,
+    RejectJobResponse,
     ScraperHealthResponse,
     TrackMatchView,
     TrackScoringConfigView,
     TrackScoringUpdateRequest,
     TrackScoringUpdateResponse,
     TracksListResponse,
+    UsersListResponse,
+    UserSummary,
+    UserUpdateRequest,
 )
 from app.backend.api.service import (
+    create_manual_offer_for_user,
     get_job_detail,
     get_scraper_health,
     get_track_scoring_config,
+    get_user_master_facts,
     get_verified_cv_pdf_path,
     list_applications,
     list_jobs,
     list_track_summaries,
+    list_users,
     prepare_cv_for_job_and_track,
+    reject_job_for_user,
     run_batch_scoring,
+    run_cleanup_for_user,
     score_single_job_for_track,
     update_track_scoring_config,
+    update_user_master_facts,
+    update_user_profile,
     upsert_application_for_job,
 )
 from app.backend.cv_engine.qa_cv_gate import CvHallucinationError
 from app.backend.cv_engine.rendercv_runner import RenderCvExecutionError
 from app.backend.llm.hermes_client import HermesClient, HermesExecutionError, LlmPolicyError
 from app.hermes.profiles import PiiViolationError
-from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle, load_runtime_bundle
-from app.shared.contracts import ApplicationStatus, ScoreGrade
+from app.shared.config import (
+    EnvSettings,
+    PiiSettings,
+    RuntimeBundle,
+    load_runtime_bundle,
+    load_user_bundle,
+)
+from app.shared.contracts import ApplicationStatus, MasterFacts, ScoreGrade
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _RESERVED_PREFIXES = ("api", "health")
@@ -59,13 +84,15 @@ def _http_errors() -> Iterator[None]:
     """Translate domain exceptions from the service layer into HTTP errors."""
     try:
         yield
+    except CvHallucinationError:
+        raise
     except (KeyError, FileNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except PiiViolationError as exc:
+    except (PiiViolationError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
-    except LlmPolicyError as exc:
+    except (LlmPolicyError, IngestAlreadyRunningError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (HermesExecutionError, RenderCvExecutionError) as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
@@ -76,31 +103,50 @@ def _is_reserved_path(path: str) -> bool:
     return head in _RESERVED_PREFIXES
 
 
+def _user_api_prefix(user_id: str | None) -> str:
+    return f"/api/users/{user_id}" if user_id is not None else "/api"
+
+
 def create_app(
     env: EnvSettings | None = None,
     *,
     pii: PiiSettings | None = None,
     client_factory: Callable[[RuntimeBundle], HermesClient] | None = None,
+    ingest_manager: IngestJobManager | None = None,
     frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
-    """Create a FastAPI instance dynamically loading 0..N tracks without PII leakage."""
+    """Create a FastAPI instance dynamically loading 0..N users and tracks without PII leakage."""
     dist_root = (frontend_dist_dir or DEFAULT_FRONTEND_DIST).resolve()
+    runner = ingest_manager or IngestJobManager()
 
-    def _bundle() -> RuntimeBundle:
-        # Reloaded per request so tracks created by Hermes appear without restarting.
-        return load_runtime_bundle(env)
+    def _env() -> EnvSettings:
+        return env if env is not None else EnvSettings()
+
+    def _bundle(user_id: str | None = None) -> RuntimeBundle:
+        # Reloaded per request so users/tracks created by Hermes appear without restarting.
+        if user_id is not None:
+            return load_user_bundle(_env(), user_id=user_id)
+        return load_runtime_bundle(_env())
 
     def _client(bundle: RuntimeBundle) -> HermesClient:
         if client_factory is not None:
             return client_factory(bundle)
         return HermesClient.from_bundle(bundle)
 
+    def _pdf_response(bundle: RuntimeBundle, job_id: int, track_id: str) -> FileResponse:
+        pdf_path = get_verified_cv_pdf_path(bundle, job_id=job_id, track_id=track_id)
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=f"cv_{track_id}_job_{job_id}.pdf",
+        )
+
     fastapi_app = FastAPI(
         title="job-hunter API",
-        version="0.1.0",
+        version="0.2.0",
         description=(
-            "Self-hosted human-in-the-loop multi-profile job search, anti-hallucination "
-            "CV tailoring, and application tracking operational API."
+            "Self-hosted human-in-the-loop multi-user and multi-profile job search, "
+            "anti-hallucination CV tailoring, live SSE ingestion, and application tracking API."
         ),
     )
 
@@ -118,6 +164,10 @@ def create_app(
             content=payload.model_dump(mode="json"),
         )
 
+    # ------------------------------------------------------------------
+    # Health
+    # ------------------------------------------------------------------
+
     @fastapi_app.get("/health", response_model=HealthLivenessResponse, tags=["health"])
     def health_liveness() -> HealthLivenessResponse:
         return HealthLivenessResponse()
@@ -134,6 +184,320 @@ def create_app(
         if strict and not report.healthy:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return report
+
+    # ------------------------------------------------------------------
+    # Multi-User Operational API (/api/users/...)
+    # ------------------------------------------------------------------
+
+    @fastapi_app.get("/api/users", response_model=UsersListResponse, tags=["users"])
+    def api_list_users() -> UsersListResponse:
+        return list_users(_env())
+
+    @fastapi_app.put("/api/users/{user_id}", response_model=UserSummary, tags=["users"])
+    def api_update_user(user_id: str, payload: UserUpdateRequest) -> UserSummary:
+        with _http_errors():
+            return update_user_profile(_env(), user_id=user_id, update=payload)
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/master-facts",
+        response_model=MasterFacts,
+        tags=["users", "career"],
+    )
+    def api_get_user_master_facts(user_id: str) -> MasterFacts:
+        with _http_errors():
+            return get_user_master_facts(_bundle(user_id))
+
+    @fastapi_app.put(
+        "/api/users/{user_id}/master-facts",
+        response_model=MasterFacts,
+        tags=["users", "career"],
+    )
+    def api_update_user_master_facts(
+        user_id: str,
+        payload: MasterFactsUpdateRequest,
+    ) -> MasterFacts:
+        with _http_errors():
+            return update_user_master_facts(_bundle(user_id), update=payload)
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/tracks",
+        response_model=TracksListResponse,
+        tags=["users", "tracks"],
+    )
+    def api_list_user_tracks(user_id: str) -> TracksListResponse:
+        with _http_errors():
+            return list_track_summaries(_bundle(user_id))
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/tracks/{track_id}/scoring",
+        response_model=TrackScoringConfigView,
+        tags=["users", "tracks"],
+    )
+    def api_get_user_track_scoring(user_id: str, track_id: str) -> TrackScoringConfigView:
+        with _http_errors():
+            return get_track_scoring_config(_bundle(user_id), track_id=track_id)
+
+    @fastapi_app.put(
+        "/api/users/{user_id}/tracks/{track_id}/scoring",
+        response_model=TrackScoringUpdateResponse,
+        tags=["users", "tracks"],
+    )
+    def api_update_user_track_scoring(
+        user_id: str,
+        track_id: str,
+        payload: TrackScoringUpdateRequest,
+    ) -> TrackScoringUpdateResponse:
+        with _http_errors():
+            return update_track_scoring_config(_bundle(user_id), track_id=track_id, update=payload)
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/jobs",
+        response_model=JobsListResponse,
+        tags=["users", "jobs"],
+    )
+    def api_list_user_jobs(
+        user_id: str,
+        track_id: Annotated[str | None, Query()] = None,
+        prefilter_only: Annotated[bool, Query()] = True,
+        grade: Annotated[ScoreGrade | None, Query()] = None,
+        application_status: Annotated[ApplicationStatus | None, Query()] = None,
+        source_id: Annotated[str | None, Query()] = None,
+        max_age_days: Annotated[int | None, Query(ge=1, le=365)] = None,
+        min_lexical_score: Annotated[float | None, Query(ge=0.0, le=100.0)] = None,
+        search: Annotated[str | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> JobsListResponse:
+        with _http_errors():
+            return list_jobs(
+                _bundle(user_id),
+                track_id=track_id,
+                prefilter_only=prefilter_only,
+                grade=grade,
+                application_status=application_status,
+                source_id=source_id,
+                max_age_days=max_age_days,
+                min_lexical_score=min_lexical_score,
+                search=search,
+                limit=limit,
+                offset=offset,
+                url_prefix=_user_api_prefix(user_id),
+                scope_to_user=True,
+            )
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/jobs/manual",
+        response_model=JobDetailResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["users", "jobs"],
+    )
+    def api_create_user_manual_offer(
+        user_id: str,
+        payload: ManualOfferRequest,
+    ) -> JobDetailResponse:
+        with _http_errors():
+            return create_manual_offer_for_user(
+                _bundle(user_id),
+                request=payload,
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/jobs/{job_id}",
+        response_model=JobDetailResponse,
+        tags=["users", "jobs"],
+    )
+    def api_get_user_job_detail(
+        user_id: str,
+        job_id: int,
+        track_id: Annotated[str | None, Query()] = None,
+    ) -> JobDetailResponse:
+        with _http_errors():
+            return get_job_detail(
+                _bundle(user_id),
+                job_id=job_id,
+                track_id=track_id,
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/jobs/{job_id}/reject",
+        response_model=RejectJobResponse,
+        tags=["users", "jobs"],
+    )
+    def api_reject_user_job(
+        user_id: str,
+        job_id: int,
+        payload: Annotated[RejectJobRequest | None, Body()] = None,
+    ) -> RejectJobResponse:
+        req = payload or RejectJobRequest()
+        with _http_errors():
+            return reject_job_for_user(_bundle(user_id), job_id=job_id, track_id=req.track_id)
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/cleanup",
+        response_model=CleanupResponse,
+        tags=["users", "lifecycle"],
+    )
+    def api_cleanup_user_jobs(
+        user_id: str,
+        payload: Annotated[CleanupRequest | None, Body()] = None,
+    ) -> CleanupResponse:
+        with _http_errors():
+            return run_cleanup_for_user(_bundle(user_id), request=payload)
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/ingest/run",
+        response_model=IngestRunStatusView,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["users", "ingest"],
+    )
+    def api_start_user_ingest(
+        user_id: str,
+        payload: Annotated[IngestRunRequest | None, Body()] = None,
+    ) -> IngestRunStatusView:
+        req = payload or IngestRunRequest()
+        with _http_errors():
+            bundle = _bundle(user_id)
+            return runner.start_run(
+                bundle,
+                track_id=req.track_id,
+                ingestor_ids=req.ingestor_ids,
+                clean_before=req.clean_before,
+                recalculate_after=req.recalculate_after,
+            )
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/ingest/status",
+        response_model=IngestRunStatusView,
+        tags=["users", "ingest"],
+    )
+    def api_get_user_ingest_status(user_id: str) -> IngestRunStatusView:
+        with _http_errors():
+            bundle = _bundle(user_id)
+            return runner.get_status(bundle.user.user_id)
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/ingest/stream",
+        responses={
+            status.HTTP_200_OK: {
+                "content": {"text/event-stream": {}},
+                "description": "Server-Sent Events stream of live ingestion progress.",
+            }
+        },
+        tags=["users", "ingest"],
+    )
+    def api_stream_user_ingest(user_id: str) -> StreamingResponse:
+        with _http_errors():
+            bundle = _bundle(user_id)
+        return StreamingResponse(
+            runner.stream_events(bundle.user.user_id),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/applications",
+        response_model=ApplicationsListResponse,
+        tags=["users", "applications"],
+    )
+    def api_list_user_applications(
+        user_id: str,
+        track_id: Annotated[str | None, Query()] = None,
+        application_status: Annotated[ApplicationStatus | None, Query(alias="status")] = None,
+    ) -> ApplicationsListResponse:
+        with _http_errors():
+            return list_applications(
+                _bundle(user_id),
+                track_id=track_id,
+                status=application_status,
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.put(
+        "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/application",
+        response_model=KanbanApplicationItem,
+        tags=["users", "applications"],
+    )
+    def api_upsert_user_application(
+        user_id: str,
+        job_id: int,
+        track_id: str,
+        payload: ApplicationUpdateRequest,
+    ) -> KanbanApplicationItem:
+        with _http_errors():
+            return upsert_application_for_job(
+                _bundle(user_id),
+                job_id=job_id,
+                track_id=track_id,
+                update=payload,
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/score",
+        response_model=TrackMatchView,
+        tags=["users", "scoring"],
+    )
+    def api_score_user_job_for_track(
+        user_id: str,
+        job_id: int,
+        track_id: str,
+    ) -> TrackMatchView:
+        with _http_errors():
+            bundle = _bundle(user_id)
+            return score_single_job_for_track(
+                bundle, job_id=job_id, track_id=track_id, client=_client(bundle)
+            )
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/prepare",
+        response_model=PrepareCvResponse,
+        responses={
+            status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": CvHallucinationErrorResponse},
+        },
+        tags=["users", "cv"],
+    )
+    def api_prepare_user_cv_for_job(
+        user_id: str,
+        job_id: int,
+        track_id: str,
+    ) -> PrepareCvResponse:
+        with _http_errors():
+            bundle = _bundle(user_id)
+            return prepare_cv_for_job_and_track(
+                bundle,
+                job_id=job_id,
+                track_id=track_id,
+                pii=pii,
+                client=_client(bundle),
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/cv.pdf",
+        responses={
+            status.HTTP_200_OK: {
+                "content": {"application/pdf": {}},
+                "description": "Offline Typst RenderCV PDF verified by qa_cv_gate.",
+            }
+        },
+        tags=["users", "cv"],
+    )
+    def api_download_user_cv_pdf(
+        user_id: str,
+        job_id: int,
+        track_id: str,
+    ) -> FileResponse:
+        with _http_errors():
+            return _pdf_response(_bundle(user_id), job_id, track_id)
+
+    # ------------------------------------------------------------------
+    # Legacy Default-User Aliases (/api/...)
+    # ------------------------------------------------------------------
 
     @fastapi_app.get("/api/tracks", response_model=TracksListResponse, tags=["tracks"])
     def api_list_tracks() -> TracksListResponse:
@@ -166,6 +530,9 @@ def create_app(
         prefilter_only: Annotated[bool, Query()] = True,
         grade: Annotated[ScoreGrade | None, Query()] = None,
         application_status: Annotated[ApplicationStatus | None, Query()] = None,
+        source_id: Annotated[str | None, Query()] = None,
+        max_age_days: Annotated[int | None, Query(ge=1, le=365)] = None,
+        min_lexical_score: Annotated[float | None, Query(ge=0.0, le=100.0)] = None,
         search: Annotated[str | None, Query()] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
@@ -177,6 +544,9 @@ def create_app(
                 prefilter_only=prefilter_only,
                 grade=grade,
                 application_status=application_status,
+                source_id=source_id,
+                max_age_days=max_age_days,
+                min_lexical_score=min_lexical_score,
                 search=search,
                 limit=limit,
                 offset=offset,
@@ -238,12 +608,7 @@ def create_app(
     )
     def api_download_cv_pdf(job_id: int, track_id: str) -> FileResponse:
         with _http_errors():
-            pdf_path = get_verified_cv_pdf_path(_bundle(), job_id=job_id, track_id=track_id)
-        return FileResponse(
-            path=pdf_path,
-            media_type="application/pdf",
-            filename=f"cv_{track_id}_job_{job_id}.pdf",
-        )
+            return _pdf_response(_bundle(), job_id, track_id)
 
     @fastapi_app.get(
         "/api/applications", response_model=ApplicationsListResponse, tags=["applications"]

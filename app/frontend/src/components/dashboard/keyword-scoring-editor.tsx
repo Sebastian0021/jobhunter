@@ -8,6 +8,13 @@ import {
   XIcon,
 } from "lucide-react"
 
+import {
+  ExperienceAndTtlCard,
+  type SaveRecalcSummary,
+  type ScoringDraft,
+  ScoringFormulaCard,
+  UserAndTrackSettingsCard,
+} from "@/components/dashboard/scoring-settings-cards"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -44,14 +51,17 @@ import {
   type TrackScoringConfigView,
   type TrackScoringUpdateRequest,
   type TrackSummary,
-  fetchTrackScoring,
-  updateTrackScoring,
+  type UserSummary,
+  fetchUserTrackScoring,
+  updateUserTrackScoring,
 } from "@/lib/api"
 import { formatSignedWeight, weightBadgeVariant } from "@/lib/format"
 
 interface KeywordScoringEditorProps {
+  user: UserSummary
   activeTrack: TrackSummary | null
   onSaved: () => Promise<void>
+  onUserUpdated: (updated: UserSummary) => void
 }
 
 interface ChipListEditorProps {
@@ -137,30 +147,15 @@ function ChipListEditor({
   )
 }
 
-interface ScoringDraft {
-  search_queries: string[]
-  target_roles: string[]
-  required_keywords: string[]
-  preferred_keywords: string[]
-  dealbreakers: string[]
-  locations: string[]
-  lexical_scoring: {
-    keyword_weights: Record<string, number>
-    default_preferred_weight: number
-    default_role_weight: number
-    remote_keywords: string[]
-    source_bonuses: Record<string, number>
-    min_score: number
-    enforce_locations: boolean
-    required_keywords_mode: "all" | "any"
-    max_active_days: number
-    max_freshness_score: number
-  }
-}
-
 function toDraft(config: TrackScoringConfigView): ScoringDraft {
   const scoring = config.lexical_scoring
   return {
+    display_name: config.display_name,
+    enabled: config.enabled,
+    is_default: config.is_default,
+    cv_enabled: config.cv_enabled ?? null,
+    experience_level: config.experience_level ?? "any",
+    ingestors: [...(config.ingestors ?? [])],
     search_queries: [...(config.search_queries ?? [])],
     target_roles: [...(config.target_roles ?? [])],
     required_keywords: [...(config.required_keywords ?? [])],
@@ -177,38 +172,58 @@ function toDraft(config: TrackScoringConfigView): ScoringDraft {
       enforce_locations: scoring?.enforce_locations ?? false,
       required_keywords_mode: scoring?.required_keywords_mode ?? "all",
       max_active_days: scoring?.max_active_days ?? 14,
+      enforce_max_active_days: scoring?.enforce_max_active_days ?? false,
       max_freshness_score: scoring?.max_freshness_score ?? 5,
+      max_years_experience: scoring?.max_years_experience ?? null,
+      experience_years_mode: scoring?.experience_years_mode ?? "discard",
+      experience_years_penalty: scoring?.experience_years_penalty ?? -5,
+      apply_experience_filter_by_source: {
+        ...(scoring?.apply_experience_filter_by_source ?? {}),
+      },
     },
   }
 }
 
-export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEditorProps) {
-  const [loadedTrackId, setLoadedTrackId] = React.useState<string | null>(null)
+export function KeywordScoringEditor({
+  user,
+  activeTrack,
+  onSaved,
+  onUserUpdated,
+}: KeywordScoringEditorProps) {
+  const userId = user.user_id
+  const [loadedTrackKey, setLoadedTrackKey] = React.useState<string | null>(null)
   const [draft, setDraft] = React.useState<ScoringDraft | null>(null)
+  const [availableIngestors, setAvailableIngestors] = React.useState<string[]>([])
   const [loading, setLoading] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [dirty, setDirty] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [saveError, setSaveError] = React.useState<string | null>(null)
+  const [lastSaveState, setLastSaveState] = React.useState<{
+    key: string
+    summary: SaveRecalcSummary
+  } | null>(null)
 
   const [newTerm, setNewTerm] = React.useState("")
   const [newWeight, setNewWeight] = React.useState("5")
   const [termError, setTermError] = React.useState<string | null>(null)
 
   const trackId = activeTrack?.track_id ?? null
+  const currentKey = trackId ? `${userId}:${trackId}` : null
 
-  const reloadScoring = React.useCallback(async (id: string) => {
+  const reloadScoring = React.useCallback(async (uid: string, id: string) => {
     setLoading(true)
     setLoadError(null)
     setSaveError(null)
     try {
-      const config = await fetchTrackScoring(id)
+      const config = await fetchUserTrackScoring(uid, id)
       setDraft(toDraft(config))
-      setLoadedTrackId(id)
+      setAvailableIngestors(config.available_ingestors ?? [])
+      setLoadedTrackKey(`${uid}:${id}`)
       setDirty(false)
     } catch (err) {
       setLoadError(
-        err instanceof Error ? err.message : "No se pudo cargar la configuración de pesos."
+        err instanceof Error ? err.message : "No se pudo cargar la configuración de filtros."
       )
       setDraft(null)
     } finally {
@@ -217,13 +232,30 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
   }, [])
 
   React.useEffect(() => {
-    if (!trackId) {
-      setDraft(null)
-      setLoadedTrackId(null)
-      return
+    if (!trackId) return
+    let cancelled = false
+    fetchUserTrackScoring(userId, trackId)
+      .then((config) => {
+        if (cancelled) return
+        setDraft(toDraft(config))
+        setAvailableIngestors(config.available_ingestors ?? [])
+        setLoadedTrackKey(`${userId}:${trackId}`)
+        setLoadError(null)
+        setSaveError(null)
+        setDirty(false)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setLoadError(
+          err instanceof Error ? err.message : "No se pudo cargar la configuración de filtros."
+        )
+        setDraft(null)
+        setLoadedTrackKey(`${userId}:${trackId}`)
+      })
+    return () => {
+      cancelled = true
     }
-    void reloadScoring(trackId)
-  }, [reloadScoring, trackId])
+  }, [trackId, userId])
 
   if (!activeTrack) {
     return (
@@ -234,10 +266,10 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
               <EmptyMedia variant="icon">
                 <SlidersHorizontalIcon />
               </EmptyMedia>
-              <EmptyTitle>Seleccioná un perfil para editar pesos</EmptyTitle>
+              <EmptyTitle>Seleccioná un perfil para editar filtros y pesos</EmptyTitle>
               <EmptyDescription>
-                Elegí un perfil activo en la barra superior para ajustar sus palabras clave,
-                penalizaciones, consultas de búsqueda y reglas de ubicación.
+                Elegí un perfil activo en la barra superior para ajustar sus portales, experiencia,
+                antigüedad, palabras clave y reglas de ubicación.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -246,7 +278,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
     )
   }
 
-  if (loading || (trackId !== loadedTrackId && !loadError)) {
+  if (loading || (`${userId}:${trackId}` !== loadedTrackKey && !loadError)) {
     return (
       <Card>
         <CardHeader>
@@ -254,7 +286,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
           <Skeleton className="h-4 w-80" />
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-24 w-full" />
           <Skeleton className="h-48 w-full" />
         </CardContent>
       </Card>
@@ -351,18 +383,25 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
     setSaveError(null)
     try {
       const payload: TrackScoringUpdateRequest = draft
-      const result = await updateTrackScoring(trackId, payload)
+      const result = await updateUserTrackScoring(userId, trackId, payload)
       setDraft(toDraft(result.config))
+      setAvailableIngestors(result.config.available_ingestors ?? [])
       setDirty(false)
+      setLastSaveState({
+        key: `${userId}:${trackId}`,
+        summary: {
+          recalculated_matches: result.recalculated_matches,
+          passed_matches: result.passed_matches,
+        },
+      })
       toast.add({
-        title: `Pesos guardados (${result.recalculated_matches} ofertas recalculadas)`,
-        description: "La lista de ofertas ya quedó reordenada sin tocar evaluaciones IA.",
+        title: `Filtros guardados (${result.recalculated_matches} ofertas recalculadas)`,
+        description: `${result.passed_matches} ofertas pasan ahora tus filtros activos.`,
         type: "success",
       })
       await onSaved()
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "No se pudieron guardar los cambios."
+      const msg = err instanceof Error ? err.message : "No se pudieron guardar los cambios."
       setSaveError(msg)
       toast.add({ title: "Error al guardar", description: msg, type: "error" })
     } finally {
@@ -372,12 +411,73 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-heading text-lg font-semibold text-foreground">
+            Filtros y Pesos — {activeTrack.display_name}
+          </h2>
+          <Badge variant={dirty ? "default" : "secondary"} className="font-mono">
+            {dirty ? "Cambios sin guardar" : "Sincronizado"}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={saving || !dirty}
+            onClick={() => void reloadScoring(userId, activeTrack.track_id)}
+          >
+            <RefreshCwIcon data-icon="inline-start" />
+            Descartar cambios
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            {saving ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <SaveIcon data-icon="inline-start" />
+            )}
+            Guardar y recalcular ofertas
+          </Button>
+        </div>
+      </div>
+
       {saveError && (
         <Alert variant="destructive">
           <AlertTitle>No se pudieron guardar los cambios</AlertTitle>
           <AlertDescription>{saveError}</AlertDescription>
         </Alert>
       )}
+
+      <UserAndTrackSettingsCard
+        user={user}
+        activeTrack={activeTrack}
+        draft={draft}
+        availableIngestors={availableIngestors}
+        onMutateDraft={mutateDraft}
+        onUserUpdated={onUserUpdated}
+      />
+
+      <ScoringFormulaCard
+        draft={draft}
+        lastSaveSummary={
+          lastSaveState && lastSaveState.key === currentKey ? lastSaveState.summary : null
+        }
+      />
+
+      <ExperienceAndTtlCard
+        userId={userId}
+        activeTrack={activeTrack}
+        draft={draft}
+        availableIngestors={availableIngestors}
+        onMutateDraft={mutateDraft}
+        onCleanupDone={onSaved}
+      />
 
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,1fr)]">
         <Card>
@@ -536,7 +636,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
               type="button"
               variant="ghost"
               disabled={saving || !dirty}
-              onClick={() => void reloadScoring(activeTrack.track_id)}
+              onClick={() => void reloadScoring(userId, activeTrack.track_id)}
             >
               <RefreshCwIcon data-icon="inline-start" />
               Descartar cambios
@@ -587,7 +687,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
             <CardHeader className="border-b">
               <CardTitle>Exclusiones, ubicación y umbral</CardTitle>
               <CardDescription>
-                Reglas duras del prefiltro antes de evaluar con IA.
+                Reglas duras del prefiltro para ocultar ofertas fuera de tu objetivo.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -688,20 +788,20 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
                   </Field>
 
                   <Field>
-                    <FieldLabel htmlFor="max-days-input">Días de frescura</FieldLabel>
+                    <FieldLabel htmlFor="max-freshness-input">Bonus frescura máx.</FieldLabel>
                     <Input
-                      id="max-days-input"
+                      id="max-freshness-input"
                       type="number"
-                      min={1}
-                      max={365}
-                      step={1}
-                      value={draft.lexical_scoring.max_active_days}
+                      min={0}
+                      max={20}
+                      step={0.5}
+                      value={draft.lexical_scoring.max_freshness_score}
                       onChange={(event) => {
                         const val = Number(event.target.value)
-                        if (!Number.isFinite(val) || val < 1 || val > 365) return
+                        if (!Number.isFinite(val) || val < 0 || val > 20) return
                         mutateDraft((cur) => ({
                           ...cur,
-                          lexical_scoring: { ...cur.lexical_scoring, max_active_days: val },
+                          lexical_scoring: { ...cur.lexical_scoring, max_freshness_score: val },
                         }))
                       }}
                       className="font-mono"

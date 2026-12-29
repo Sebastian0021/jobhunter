@@ -26,6 +26,22 @@ _LOCATION_PATTERNS = (
     re.compile(r"zona:\s*(.+?)(?:\n|$)", re.IGNORECASE),
 )
 _IGNORED_COMPANY_PREFIXES = ("se buscan", "la dirección", "la direccion", "nota:")
+_CONTACT_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
+def _extract_contact_email(table: Tag, description: str) -> str | None:
+    for anchor in table.find_all("a", href=True):
+        href = str(anchor.get("href") or "").strip()
+        if href.lower().startswith("mailto:"):
+            candidate = href[7:].split("?", 1)[0].strip()
+            match = _CONTACT_EMAIL_RE.search(candidate)
+            if match:
+                return match.group(0).lower()
+    if description:
+        match = _CONTACT_EMAIL_RE.search(description)
+        if match:
+            return match.group(0).lower()
+    return None
 
 
 def _extract_location(text: str, extra_hints: list[str]) -> str | None:
@@ -89,6 +105,7 @@ class AeokIngestor(BaseIngestor):
         external_id = f"aeok-{short_hash}"
         url = f"{base_url}#{external_id}"
         location = _extract_location(description, location_hints) if description else None
+        contact_email = _extract_contact_email(table, description)
 
         return JobOffer(
             source_id=self.ingestor_id,
@@ -101,6 +118,7 @@ class AeokIngestor(BaseIngestor):
             work_mode=normalize_work_mode(f"{title} {location or ''} {description[:200]}"),
             description_raw=(description[:2000] if description else title),
             published_at=None,
+            raw_payload={"contact_email": contact_email} if contact_email else {},
         )
 
     def fetch(self) -> list[JobOffer]:

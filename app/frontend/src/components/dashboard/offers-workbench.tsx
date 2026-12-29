@@ -1,8 +1,10 @@
 import * as React from "react"
-import { FileCheck2Icon, InboxIcon, SearchIcon, XIcon } from "lucide-react"
+import { FileCheck2Icon, InboxIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
 
+import { ManualOfferDialog } from "@/components/dashboard/manual-offer-dialog"
 import { OfferDossier } from "@/components/dashboard/offer-dossier"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import {
   Empty,
   EmptyDescription,
@@ -11,6 +13,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import {
   InputGroup,
   InputGroupAddon,
@@ -37,29 +40,37 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type {
   JobDetailResponse,
   JobListItem,
-  ScoreGrade,
   TrackSummary,
+  UserSummary,
 } from "@/lib/api"
 import {
   APPLICATION_STATUS_LABELS,
   WORK_MODE_LABELS,
   formatSalaryRange,
+  formatShortDate,
   formatSignedWeight,
-  gradeBadgeVariant,
   statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 interface OffersWorkbenchProps {
+  userId: string
+  user: UserSummary
+  tracks: TrackSummary[]
   items: JobListItem[]
   total: number
   loading: boolean
   activeTrack: TrackSummary | null
+  availableSources: string[]
   search: string
   onSearchChange: (value: string) => void
-  gradeFilter: ScoreGrade | "all"
-  onGradeFilterChange: (value: ScoreGrade | "all") => void
+  sourceFilter: string
+  onSourceFilterChange: (value: string) => void
+  maxAgeDays: string
+  onMaxAgeDaysChange: (value: string) => void
+  minLexicalScore: string
+  onMinLexicalScoreChange: (value: string) => void
   prefilterOnly: boolean
   onPrefilterOnlyChange: (value: boolean) => void
   selectedJobId: number | null
@@ -67,26 +78,36 @@ interface OffersWorkbenchProps {
   selectedDetail: JobDetailResponse | null
   detailLoading: boolean
   onMutated: () => Promise<void>
+  onManualOfferCreated: (jobId: number) => Promise<void>
 }
 
-const GRADE_ITEMS = [
-  { label: "Todos los grados", value: "all" },
-  { label: "Grado A", value: "A" },
-  { label: "Grado B", value: "B" },
-  { label: "Grado C", value: "C" },
-  { label: "Grado D", value: "D" },
-  { label: "Grado F", value: "F" },
+const ALL_VALUE = "all"
+
+const MAX_AGE_ITEMS = [
+  { label: "Publicado: Todos", value: ALL_VALUE },
+  { label: "Últimos 3 días", value: "3" },
+  { label: "Últimos 7 días", value: "7" },
+  { label: "Últimos 14 días", value: "14" },
+  { label: "Últimos 30 días", value: "30" },
 ]
 
 export function OffersWorkbench({
+  userId,
+  user,
+  tracks,
   items,
   total,
   loading,
   activeTrack,
+  availableSources,
   search,
   onSearchChange,
-  gradeFilter,
-  onGradeFilterChange,
+  sourceFilter,
+  onSourceFilterChange,
+  maxAgeDays,
+  onMaxAgeDaysChange,
+  minLexicalScore,
+  onMinLexicalScoreChange,
   prefilterOnly,
   onPrefilterOnlyChange,
   selectedJobId,
@@ -94,8 +115,18 @@ export function OffersWorkbench({
   selectedDetail,
   detailLoading,
   onMutated,
+  onManualOfferCreated,
 }: OffersWorkbenchProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
+  const [manualDialogOpen, setManualDialogOpen] = React.useState(false)
+
+  const sourceSelectItems = React.useMemo(
+    () => [
+      { label: "Todos los portales", value: ALL_VALUE },
+      ...availableSources.map((src) => ({ label: src, value: src })),
+    ],
+    [availableSources]
+  )
 
   const handleChooseJob = (jobId: number) => {
     onSelectJob(jobId)
@@ -107,53 +138,60 @@ export function OffersWorkbench({
   return (
     <div className="flex flex-col gap-4">
       <div className="rounded-xl border bg-card p-4">
-        <FieldGroup className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_auto]">
-          <Field>
-            <FieldLabel htmlFor="offers-search" className="sr-only">
-              Buscar ofertas
-            </FieldLabel>
-            <InputGroup>
-              <InputGroupAddon align="inline-start">
-                <SearchIcon />
-              </InputGroupAddon>
-              <InputGroupInput
-                id="offers-search"
-                value={search}
-                onChange={(event) => onSearchChange(event.target.value)}
-                placeholder="Filtrar por cargo, empresa, ubicación o portal..."
-              />
-              {search && (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label="Limpiar búsqueda"
-                    onClick={() => onSearchChange("")}
-                  >
-                    <XIcon />
-                  </InputGroupButton>
+        <FieldGroup className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Field className="min-w-60 flex-1">
+              <FieldLabel htmlFor="offers-search" className="sr-only">
+                Buscar ofertas
+              </FieldLabel>
+              <InputGroup>
+                <InputGroupAddon align="inline-start">
+                  <SearchIcon />
                 </InputGroupAddon>
-              )}
-            </InputGroup>
-          </Field>
+                <InputGroupInput
+                  id="offers-search"
+                  value={search}
+                  onChange={(event) => onSearchChange(event.target.value)}
+                  placeholder="Filtrar por cargo, empresa, ubicación o portal..."
+                />
+                {search && (
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton
+                      size="icon-xs"
+                      aria-label="Limpiar búsqueda"
+                      onClick={() => onSearchChange("")}
+                    >
+                      <XIcon />
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                )}
+              </InputGroup>
+            </Field>
 
-          {activeTrack && (
+            <Button variant="outline" onClick={() => setManualDialogOpen(true)}>
+              <PlusIcon data-icon="inline-start" />
+              Oferta manual
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
             <Field className="w-auto">
-              <FieldLabel htmlFor="grade-filter" className="sr-only">
-                Grado ATS
+              <FieldLabel htmlFor="source-filter" className="sr-only">
+                Portal
               </FieldLabel>
               <Select
-                items={GRADE_ITEMS}
-                value={gradeFilter}
+                items={sourceSelectItems}
+                value={sourceFilter}
                 onValueChange={(value) => {
-                  if (value) onGradeFilterChange(value as ScoreGrade | "all")
+                  if (value) onSourceFilterChange(value)
                 }}
               >
-                <SelectTrigger id="grade-filter" className="w-44">
+                <SelectTrigger id="source-filter" className="w-44" aria-label="Filtrar por portal">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent alignItemWithTrigger={false}>
                   <SelectGroup>
-                    {GRADE_ITEMS.map((item) => (
+                    {sourceSelectItems.map((item) => (
                       <SelectItem key={item.value} value={item.value}>
                         {item.label}
                       </SelectItem>
@@ -162,24 +200,71 @@ export function OffersWorkbench({
                 </SelectContent>
               </Select>
             </Field>
-          )}
 
-          {activeTrack && (
-            <ToggleGroup
-              size="sm"
-              variant="outline"
-              spacing={0}
-              aria-label="Filtro de preselección léxica"
-              value={[prefilterOnly ? "passed" : "all"]}
-              onValueChange={(next) => {
-                if (next[0] === "passed") onPrefilterOnlyChange(true)
-                if (next[0] === "all") onPrefilterOnlyChange(false)
-              }}
-            >
-              <ToggleGroupItem value="passed">Solo aptas</ToggleGroupItem>
-              <ToggleGroupItem value="all">Todas</ToggleGroupItem>
-            </ToggleGroup>
-          )}
+            <Field className="w-auto">
+              <FieldLabel htmlFor="max-age-filter" className="sr-only">
+                Publicado hace
+              </FieldLabel>
+              <Select
+                items={MAX_AGE_ITEMS}
+                value={maxAgeDays}
+                onValueChange={(value) => {
+                  if (value) onMaxAgeDaysChange(value)
+                }}
+              >
+                <SelectTrigger
+                  id="max-age-filter"
+                  className="w-44"
+                  aria-label="Filtrar por antigüedad"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {MAX_AGE_ITEMS.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+
+            <Field className="w-36">
+              <FieldLabel htmlFor="min-score-filter" className="sr-only">
+                Puntaje mínimo
+              </FieldLabel>
+              <Input
+                id="min-score-filter"
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                value={minLexicalScore}
+                onChange={(event) => onMinLexicalScoreChange(event.target.value)}
+                placeholder="Puntaje mín."
+                aria-label="Puntaje mínimo"
+              />
+            </Field>
+
+            {activeTrack && (
+              <ToggleGroup
+                size="sm"
+                variant="outline"
+                spacing={0}
+                aria-label="Filtro de preselección léxica"
+                value={[prefilterOnly ? "passed" : "all"]}
+                onValueChange={(next) => {
+                  if (next[0] === "passed") onPrefilterOnlyChange(true)
+                  if (next[0] === "all") onPrefilterOnlyChange(false)
+                }}
+              >
+                <ToggleGroupItem value="passed">Solo aptas</ToggleGroupItem>
+                <ToggleGroupItem value="all">Todas</ToggleGroupItem>
+              </ToggleGroup>
+            )}
+          </div>
         </FieldGroup>
       </div>
 
@@ -211,8 +296,8 @@ export function OffersWorkbench({
                   </EmptyMedia>
                   <EmptyTitle>No hay ofertas con estos filtros</EmptyTitle>
                   <EmptyDescription>
-                    Probá cambiar la búsqueda, incluir ofertas fuera del prefiltro o ejecutar una
-                    nueva ingesta de conectores.
+                    Probá ampliar la antigüedad, bajar el puntaje mínimo, ver todas las ofertas o
+                    cargar una oferta manual.
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -244,19 +329,11 @@ export function OffersWorkbench({
                           {job.location ? ` · ${job.location}` : ""}
                         </span>
                       </div>
-                      {match?.score_grade ? (
-                        <Badge
-                          variant={gradeBadgeVariant(match.score_grade)}
-                          className="shrink-0 font-mono"
-                        >
-                          {match.score_grade}
-                          {match.score_numeric != null ? ` ${Math.round(match.score_numeric)}` : ""}
-                        </Badge>
-                      ) : match?.lexical_score != null ? (
+                      {match?.lexical_score != null && (
                         <Badge variant="outline" className="shrink-0 font-mono">
-                          Léxico {Math.round(match.lexical_score)}
+                          {Math.round(match.lexical_score)} pts
                         </Badge>
-                      ) : null}
+                      )}
                     </div>
 
                     {(match?.lexical_breakdown?.matched_terms?.length ?? 0) > 0 && (
@@ -274,6 +351,7 @@ export function OffersWorkbench({
                     )}
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline">{job.source_id}</Badge>
                       {job.work_mode && (
                         <Badge variant="outline">
                           {WORK_MODE_LABELS[job.work_mode] ?? job.work_mode}
@@ -285,12 +363,16 @@ export function OffersWorkbench({
                           {APPLICATION_STATUS_LABELS[application.status]}
                         </Badge>
                       )}
-                      {application?.has_cv_pdf && (
+                      {(activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled) &&
+                        application?.has_cv_pdf && (
                         <Badge variant="secondary">
                           <FileCheck2Icon data-icon="inline-start" />
                           PDF
                         </Badge>
                       )}
+                      <span className="ml-auto font-mono text-[11px] text-muted-foreground">
+                        {formatShortDate(job.published_at ?? job.ingested_at)}
+                      </span>
                     </div>
                   </button>
                 )
@@ -299,9 +381,11 @@ export function OffersWorkbench({
           )}
         </div>
 
-        <div className="hidden lg:block">
+        <div className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <OfferDossier
-            key={`desktop:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications[0]?.updated_at ?? ""}`}
+            key={`desktop:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications[0]?.updated_at ?? ""}`}
+            userId={userId}
+            user={user}
             detail={selectedDetail}
             loading={detailLoading}
             activeTrack={activeTrack}
@@ -315,12 +399,14 @@ export function OffersWorkbench({
           <SheetHeader>
             <SheetTitle>{selectedDetail?.job.title ?? "Detalle de oferta"}</SheetTitle>
             <SheetDescription>
-              {selectedDetail?.job.company ?? "Inspección y preparación de postulación"}
+              {selectedDetail?.job.company ?? "Inspección y seguimiento de postulación"}
             </SheetDescription>
           </SheetHeader>
           <div className="px-4 pb-6">
             <OfferDossier
-              key={`mobile:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications[0]?.updated_at ?? ""}`}
+              key={`mobile:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications[0]?.updated_at ?? ""}`}
+              userId={userId}
+              user={user}
               detail={selectedDetail}
               loading={detailLoading}
               activeTrack={activeTrack}
@@ -329,6 +415,15 @@ export function OffersWorkbench({
           </div>
         </SheetContent>
       </Sheet>
+
+      <ManualOfferDialog
+        open={manualDialogOpen}
+        onOpenChange={setManualDialogOpen}
+        userId={userId}
+        tracks={tracks}
+        defaultTrackId={activeTrack?.track_id ?? null}
+        onCreated={onManualOfferCreated}
+      />
     </div>
   )
 }

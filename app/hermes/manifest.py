@@ -451,7 +451,7 @@ def inspect_setup_status(
 
     frontend_dist_built = (repo_root / "app" / "frontend" / "dist" / "index.html").is_file()
     config_exists = env.jobhunter_config_path.is_file()
-    facts_exists = Path(bundle.config.app.master_facts_path).is_file()
+    facts_exists = bundle.resolved_master_facts_path.is_file()
     tracks_count = len(bundle.tracks)
     active_tracks_count = sum(1 for t in bundle.tracks.values() if t.enabled)
 

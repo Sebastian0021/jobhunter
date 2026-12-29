@@ -1,0 +1,13 @@
+# ==============================================================================
+# job-hunter — Plantilla de usuario multi-usuario (cero PII)
+# Copiar a data/users/<user_id>/user.yaml (crear 0..N carpetas de usuario).
+# La PII del CV (nombre completo, email, teléfono, ubicación) NO va aquí:
+# se configura aparte en .env con prefijo USER_<UPPER_USER_ID>_CANDIDATE_*.
+# ==============================================================================
+
+schema_version: 1
+
+user_id: "example-user"
+display_name: "Example User"
+cv_enabled: true # false para usuarios que solo buscan, filtran y registran postulaciones
+default_max_active_days: 14 # 1..365 días antes de limpiar ofertas ignoradas vencidas

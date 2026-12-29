@@ -234,7 +234,8 @@ def test_migration_002_idempotent_on_new_and_existing_001_db(tmp_path: Path) -> 
     try:
         assert apply_migrations(conn2, only_001_dir) == ["001_initial_schema.sql"]
         applied_next = apply_migrations(conn2, MIGRATIONS_DIR)
-        assert applied_next == ["002_lexical_score.sql"]
+        assert applied_next[0] == "002_lexical_score.sql"
+        assert "003_users.sql" in applied_next
         cols2 = {row["name"] for row in conn2.execute("PRAGMA table_info(job_matches);").fetchall()}
         assert "lexical_score" in cols2
         assert "lexical_breakdown_json" in cols2
