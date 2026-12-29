@@ -784,7 +784,7 @@ export interface components {
             max_pages: number;
             /**
              * Theme
-             * @default classic
+             * @default engineeringresumes
              */
             theme: string;
             /**
