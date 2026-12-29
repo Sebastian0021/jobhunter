@@ -158,7 +158,26 @@ def _check_translatable_or_immutable(
         )
         return
     norm_actual = _norm_ws(actual)
-    if allow_blank_actual and not norm_actual:
+    norm_expected = _norm_ws(expected)
+    if not norm_expected:
+        if norm_actual:
+            violations.append(
+                QaViolation(
+                    code="IMMUTABLE_FIELD_MUTATED",
+                    field_path=field_path,
+                    message=f"Field is empty in master_facts; cannot invent {norm_actual!r}.",
+                )
+            )
+        return
+    if not norm_actual:
+        if not allow_blank_actual:
+            violations.append(
+                QaViolation(
+                    code="IMMUTABLE_FIELD_MUTATED",
+                    field_path=field_path,
+                    message=f"Expected non-empty translation for {norm_expected!r}, got blank.",
+                )
+            )
         return
     _check_text_metrics(actual, extract_numeric_tokens(expected), field_path, violations)
 
@@ -286,7 +305,9 @@ def validate_tailored_cv(
             )
         )
 
+    allowed_form_numbers = _collect_track_and_facts_numeric_universe(master_facts, track)
     _check_no_pii(draft.headline, "headline", violations)
+    _check_text_metrics(draft.headline, allowed_form_numbers, "headline", violations)
 
     # 1. Summary claims
     summary_map = {s.evidence_id: s for s in master_facts.summary_facts}
@@ -531,7 +552,6 @@ def validate_tailored_cv(
         )
 
     # 8. Copyable form answers (PII check + grounded numbers check)
-    allowed_form_numbers = _collect_track_and_facts_numeric_universe(master_facts, track)
     for key, val in draft.form_answers.items():
         fpath = f"form_answers.{key}"
         _check_no_pii(val, fpath, violations)

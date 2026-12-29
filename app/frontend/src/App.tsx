@@ -319,10 +319,13 @@ export function App() {
 
   const handleDetailUpdated = React.useCallback(
     (updatedDetail: JobDetailResponse) => {
-      if (!activeDetailKey) return
-      setDetailState({ key: activeDetailKey, data: updatedDetail })
+      setDetailState((prev) =>
+        prev.key === activeDetailKey && updatedDetail.job.id === selectedJobId
+          ? { key: prev.key, data: updatedDetail }
+          : prev
+      )
     },
-    [activeDetailKey]
+    [activeDetailKey, selectedJobId]
   )
 
   const handleInspectFromKanban = (jobId: number, trackId: string) => {

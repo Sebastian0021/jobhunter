@@ -19,7 +19,9 @@ from app.backend.cv_engine.rendercv_runner import (
     count_pdf_pages,
     prepare_tailored_cv_for_job,
     render_template_preview_pdf,
+    render_validated_cv_pdf,
 )
+from app.backend.cv_engine.rendercv_runner import main as rendercv_main
 from app.backend.ingestors.base import compute_dedup_hash
 from app.backend.llm.hermes_client import HermesClient
 from app.backend.pipeline import run_ingestion_pipeline
@@ -385,7 +387,7 @@ def test_hermes_tailor_prompt_includes_language_pages_purpose_and_excludes_conta
         full_name="Lucía Privada",
         email="lucia.privada@secret.example",
         phone="+54-9-11-5555-8888",
-        location="Córdoba, Argentina",
+        location="City, Country",
         website="https://luciaprivada.dev",
         social_networks=[
             SocialNetworkEntry(
@@ -732,3 +734,233 @@ def test_prepare_tailored_cv_for_job_both_languages_generates_es_and_en_pdfs_and
         assert variants_saved == {"es": str(es_pdf), "en": str(en_pdf)}
     finally:
         conn.close()
+
+
+def test_qa_gate_translation_blocks_empty_inventions_blanks_and_headline_metrics() -> None:
+    track = _make_spanish_track()
+    facts = _make_spanish_facts()
+    facts.experience[0].location = ""
+    facts.education[0].area = ""
+    facts.languages[0].proficiency = ""
+
+    # 1. Inventing values for empty master_facts fields must fail even under translation
+    for mutator in ("location", "area", "proficiency"):
+        draft = _make_translated_english_draft(track)
+        draft.experience[0].location = "Remote" if mutator == "location" else ""
+        draft.education[0].area = "Computer Science" if mutator == "area" else ""
+        draft.languages[0].proficiency = "Native" if mutator == "proficiency" else ""
+
+        report = validate_tailored_cv(draft, facts, track, allow_translation=True)
+        assert report.passed is False, f"Expected failure when inventing empty {mutator}"
+        assert any(v.code == "IMMUTABLE_FIELD_MUTATED" for v in report.violations)
+
+    # 2. Whitespace-only values must fail when allow_blank_actual=False
+    facts_full = _make_spanish_facts()
+    blank_role_draft = _make_translated_english_draft(track)
+    blank_role_draft.experience[0].role = "   "
+    report_blank = validate_tailored_cv(blank_role_draft, facts_full, track, allow_translation=True)
+    assert report_blank.passed is False
+    assert any(
+        v.code == "IMMUTABLE_FIELD_MUTATED" and v.field_path == "experience[0].role"
+        for v in report_blank.violations
+    )
+
+    # 3. Hallucinated metrics/years in draft.headline must fail
+    headline_draft = _make_translated_english_draft(track)
+    headline_draft.headline = "Senior Engineer · 12+ years"
+    report_headline = validate_tailored_cv(
+        headline_draft, facts_full, track, allow_translation=True
+    )
+    assert report_headline.passed is False
+    assert any(
+        v.code == "HALLUCINATED_METRIC" and v.field_path == "headline"
+        for v in report_headline.violations
+    )
+
+
+@pytest.mark.parametrize(
+    ("phone", "website", "email"),
+    [
+        ("11 5555-1234", "miportfolio.dev", "candidate@example.org"),
+        ("+1 555 0100", "not a url", "invalido"),
+    ],
+)
+def test_render_validated_cv_pdf_degrades_nonstandard_pii_cleanly_without_audit_leak(
+    tmp_path: Path,
+    phone: str,
+    website: str,
+    email: str,
+) -> None:
+    track = _make_spanish_track()
+    facts = _make_spanish_facts()
+    draft = HermesClient(config=HermesConfig(provider="mock")).tailor_cv(
+        _make_offer(), track, facts, target_language="es"
+    )
+    contact = UserContactProfile(
+        full_name="Candidate Demo",
+        email=email,
+        phone=phone,
+        location="City, Country",
+        website=website,
+        social_networks=[
+            SocialNetworkEntry(network="GitHub", url_or_handle="candidate-demo"),
+        ],
+    )
+    pdf_path = tmp_path / "degraded.pdf"
+    audit_path = tmp_path / "audit_no_pii.yaml"
+    artifact = render_validated_cv_pdf(
+        draft,
+        master_facts=facts,
+        track=track,
+        output_pdf_path=pdf_path,
+        contact=contact,
+        target_language="es",
+        yaml_audit_path=audit_path,
+    )
+    assert artifact.pdf_path == pdf_path
+    assert pdf_path.is_file()
+    assert pdf_path.read_bytes()[:5] == b"%PDF-"
+
+    audit_text = audit_path.read_text(encoding="utf-8")
+    for secret in ("Candidate Demo", email, phone, website, "candidate-demo", "custom_connections"):
+        assert secret not in audit_text
+
+    # Project URL is rendered as a clickable Markdown link
+    assert "[LedgerSync](https://github.com/example/ledgersync)" in audit_text
+
+
+def test_rendercv_runner_cli_loads_contact_via_user_id_and_autodetect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    data_dir = tmp_path / "data"
+    user_dir = data_dir / "users" / "candidate-a"
+    tracks_dir = user_dir / "tracks"
+    tracks_dir.mkdir(parents=True)
+
+    track = _make_spanish_track()
+    facts = _make_spanish_facts()
+    draft = HermesClient(config=HermesConfig(provider="mock")).tailor_cv(
+        _make_offer(), track, facts, target_language="es"
+    )
+
+    facts_path = user_dir / "master_facts.yaml"
+    track_path = tracks_dir / f"{track.track_id}.yaml"
+    draft_path = tmp_path / "draft.json"
+    facts_path.write_text(
+        yaml.safe_dump(facts.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    track_path.write_text(
+        yaml.safe_dump(track.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    draft_path.write_text(draft.model_dump_json(), encoding="utf-8")
+
+    env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=data_dir,
+        JOBHUNTER_CONFIG_PATH=data_dir / "config.yaml",
+        JOBHUNTER_DB_PATH=data_dir / "jobs.sqlite",
+        LLM_PROVIDER="mock",
+    )
+    contact = UserContactProfile(
+        full_name="Candidate CLI",
+        email="cli.candidate@example.org",
+        phone="11 5555-1234",
+        location="City, Country",
+        website="cliportfolio.example.org",
+        social_networks=[SocialNetworkEntry(network="GitHub", url_or_handle="cli-candidate")],
+    )
+    save_user_contact(env, "candidate-a", contact)
+    monkeypatch.setenv("JOBHUNTER_DATA_DIR", str(data_dir))
+
+    # 1. Explicit --user-id loads user's contact.yaml and renders cleanly
+    out_explicit = tmp_path / "cli_explicit.pdf"
+    rc1 = rendercv_main(
+        [
+            "--draft",
+            str(draft_path),
+            "--master-facts",
+            str(facts_path),
+            "--track",
+            str(track_path),
+            "--user-id",
+            "candidate-a",
+            "--target-language",
+            "es",
+            "--output-pdf",
+            str(out_explicit),
+        ]
+    )
+    assert rc1 == 0
+    assert out_explicit.is_file()
+    assert out_explicit.read_bytes()[:5] == b"%PDF-"
+
+    # 2. Without --user-id, autodetects contact.yaml alongside --master-facts
+    captured: list[dict[str, object]] = []
+    real_render = render_validated_cv_pdf
+
+    def spy_render(*args: object, **kwargs: object) -> object:
+        captured.append(dict(kwargs))
+        return real_render(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("app.backend.cv_engine.rendercv_runner.render_validated_cv_pdf", spy_render)
+
+    out_auto = tmp_path / "cli_auto.pdf"
+    rc2 = rendercv_main(
+        [
+            "--draft",
+            str(draft_path),
+            "--master-facts",
+            str(facts_path),
+            "--track",
+            str(track_path),
+            "--target-language",
+            "es",
+            "--output-pdf",
+            str(out_auto),
+        ]
+    )
+    assert rc2 == 0
+    assert out_auto.is_file()
+    assert out_auto.read_bytes()[:5] == b"%PDF-"
+    assert len(captured) == 1
+    loaded_contact = captured[0].get("contact")
+    assert isinstance(loaded_contact, UserContactProfile)
+    assert loaded_contact.full_name == "Candidate CLI"
+    assert loaded_contact.email == "cli.candidate@example.org"
+
+    # 3. Without --user-id and without sibling contact.yaml, derives user_id from users/<id>/
+    user_b_dir = data_dir / "users" / "candidate-b"
+    user_b_dir.mkdir(parents=True)
+    facts_b_path = user_b_dir / "master_facts.yaml"
+    facts_b_path.write_text(facts_path.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setenv("USER_CANDIDATE_B_CANDIDATE_FULL_NAME", "Derived User B")
+    monkeypatch.setenv("USER_CANDIDATE_B_CANDIDATE_EMAIL", "derived.b@example.org")
+
+    out_derived = tmp_path / "cli_derived.pdf"
+    rc3 = rendercv_main(
+        [
+            "--draft",
+            str(draft_path),
+            "--master-facts",
+            str(facts_b_path),
+            "--track",
+            str(track_path),
+            "--target-language",
+            "es",
+            "--output-pdf",
+            str(out_derived),
+        ]
+    )
+    assert rc3 == 0
+    assert out_derived.is_file()
+    assert out_derived.read_bytes()[:5] == b"%PDF-"
+    assert len(captured) == 2
+    derived_contact = captured[1].get("contact")
+    assert isinstance(derived_contact, UserContactProfile)
+    assert derived_contact.full_name == "Derived User B"
+    assert derived_contact.email == "derived.b@example.org"

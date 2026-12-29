@@ -45,12 +45,13 @@ Si estás ejecutando esta skill interactivamente desde un subagente de Hermes en
      --track data/users/<user_id>/tracks/<slug>.yaml \
      --allow-translation
    ```
-2. Compila el PDF 100% offline (la CLI inyecta PII internamente desde `contact.yaml` / `.env` sin exponerla al agente):
+2. Compila el PDF 100% offline (la CLI inyecta PII internamente desde `contact.yaml` / `.env` sin exponerla al agente; `--user-id` es opcional si `--master-facts` ya vive bajo `data/users/<user_id>/`):
    ```bash
    .venv/bin/python -m app.backend.cv_engine.rendercv_runner \
      --draft /tmp/draft.json \
      --master-facts data/users/<user_id>/master_facts.yaml \
      --track data/users/<user_id>/tracks/<slug>.yaml \
+     --user-id <user_id> \
      --target-language en \
      --allow-translation \
      --output-pdf data/cvs/<user_id>/<slug>/cv_en.pdf
