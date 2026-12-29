@@ -127,7 +127,7 @@ def test_blank_first_run_returns_empty_tracks_and_idle_health(tmp_path: Path) ->
     assert body["healthy"] is True
     assert body["active_tracks"] == 0
     assert body["total_jobs"] == 0
-    assert [i["ingestor_id"] for i in body["ingestors"]] == ["gob-json", "imap-alerts"]
+    assert [i["ingestor_id"] for i in body["ingestors"]] == ["gob-json"]
 
 
 def test_dynamic_tracks_and_filtered_jobs_preserve_profile_isolation(tmp_path: Path) -> None:
