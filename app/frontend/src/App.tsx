@@ -3,10 +3,13 @@ import {
   ActivityIcon,
   BriefcaseIcon,
   CompassIcon,
+  GraduationCapIcon,
   KanbanSquareIcon,
   SearchIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
+
+import { CareerBankEditor } from "@/components/dashboard/career-bank-editor"
 
 import {
   IngestProgressDrawer,
@@ -47,7 +50,7 @@ import {
   fetchUsers,
 } from "@/lib/api"
 
-type ActiveTab = "offers" | "kanban" | "scoring" | "scrapers"
+type ActiveTab = "offers" | "kanban" | "scoring" | "career" | "scrapers"
 
 const USER_STORAGE_KEY = "jobhunter:selected_user_id"
 
@@ -391,6 +394,7 @@ export function App() {
                 next === "offers" ||
                 next === "kanban" ||
                 next === "scoring" ||
+                next === "career" ||
                 next === "scrapers"
               ) {
                 setActiveTab(next)
@@ -416,6 +420,10 @@ export function App() {
                 <TabsTrigger value="scoring">
                   <SlidersHorizontalIcon />
                   Filtros y Pesos
+                </TabsTrigger>
+                <TabsTrigger value="career">
+                  <GraduationCapIcon />
+                  Mi Carrera
                 </TabsTrigger>
                 <TabsTrigger value="scrapers">
                   <ActivityIcon />
@@ -505,6 +513,10 @@ export function App() {
                 onSaved={triggerRefresh}
                 onUserUpdated={handleUserUpdated}
               />
+            </TabsContent>
+
+            <TabsContent value="career" className="pt-2">
+              <CareerBankEditor key={activeUser.user_id} user={activeUser} />
             </TabsContent>
 
             <TabsContent value="scrapers" className="pt-2">

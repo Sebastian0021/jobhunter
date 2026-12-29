@@ -430,6 +430,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/{user_id}/master-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get User Master Facts */
+        get: operations["api_get_user_master_facts_api_users__user_id__master_facts_get"];
+        /** Api Update User Master Facts */
+        put: operations["api_update_user_master_facts_api_users__user_id__master_facts_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{user_id}/tracks": {
         parameters: {
             query?: never;
@@ -572,6 +590,44 @@ export interface components {
              */
             scored_matches: number;
         };
+        /** CertificationEntry */
+        CertificationEntry: {
+            /**
+             * Date
+             * @default
+             */
+            date: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Issuer
+             * @default
+             */
+            issuer: string;
+            /** Name */
+            name: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /** CertificationEntryInput */
+        CertificationEntryInput: {
+            /**
+             * Date
+             * @default
+             */
+            date: string;
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /**
+             * Issuer
+             * @default
+             */
+            issuer: string;
+            /** Name */
+            name: string;
+            /** Tags */
+            tags?: string[];
+        };
         /** CleanupRequest */
         CleanupRequest: {
             /** Max Days Override */
@@ -625,6 +681,126 @@ export interface components {
              * @default classic
              */
             theme: string;
+        };
+        /** EducationEntry */
+        EducationEntry: {
+            /**
+             * Area
+             * @default
+             */
+            area: string;
+            /** Degree */
+            degree: string;
+            /**
+             * End Date
+             * @default
+             */
+            end_date: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Institution */
+            institution: string;
+            /**
+             * Start Date
+             * @default
+             */
+            start_date: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /** EducationEntryInput */
+        EducationEntryInput: {
+            /**
+             * Area
+             * @default
+             */
+            area: string;
+            /** Degree */
+            degree: string;
+            /**
+             * End Date
+             * @default
+             */
+            end_date: string;
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Institution */
+            institution: string;
+            /**
+             * Start Date
+             * @default
+             */
+            start_date: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /** ExperienceEntry */
+        ExperienceEntry: {
+            /**
+             * End Date
+             * @default present
+             */
+            end_date: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Highlights */
+            highlights?: components["schemas"]["ExperienceHighlight"][];
+            /**
+             * Location
+             * @default
+             */
+            location: string;
+            /** Organization */
+            organization: string;
+            /** Role */
+            role: string;
+            /** Start Date */
+            start_date: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /** ExperienceEntryInput */
+        ExperienceEntryInput: {
+            /**
+             * End Date
+             * @default present
+             */
+            end_date: string;
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Highlights */
+            highlights?: components["schemas"]["ExperienceHighlightInput"][];
+            /**
+             * Location
+             * @default
+             */
+            location: string;
+            /** Organization */
+            organization: string;
+            /** Role */
+            role: string;
+            /** Start Date */
+            start_date: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /** ExperienceHighlight */
+        ExperienceHighlight: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Metrics */
+            metrics?: string[];
+            /** Text */
+            text: string;
+        };
+        /** ExperienceHighlightInput */
+        ExperienceHighlightInput: {
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Metrics */
+            metrics?: string[];
+            /** Text */
+            text: string;
         };
         /** HealthLivenessResponse */
         HealthLivenessResponse: {
@@ -828,6 +1004,30 @@ export interface components {
             job: components["schemas"]["JobSummaryView"];
             match: components["schemas"]["TrackMatchView"] | null;
         };
+        /** LanguageEntry */
+        LanguageEntry: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Language */
+            language: string;
+            /**
+             * Proficiency
+             * @default
+             */
+            proficiency: string;
+        };
+        /** LanguageEntryInput */
+        LanguageEntryInput: {
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Language */
+            language: string;
+            /**
+             * Proficiency
+             * @default
+             */
+            proficiency: string;
+        };
         /** LexicalMatchBreakdown */
         LexicalMatchBreakdown: {
             /**
@@ -961,6 +1161,52 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** MasterFacts */
+        MasterFacts: {
+            /** Certifications */
+            certifications?: components["schemas"]["CertificationEntry"][];
+            /** Education */
+            education?: components["schemas"]["EducationEntry"][];
+            /** Experience */
+            experience?: components["schemas"]["ExperienceEntry"][];
+            /** Languages */
+            languages?: components["schemas"]["LanguageEntry"][];
+            /** Projects */
+            projects?: components["schemas"]["ProjectEntry"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Skills */
+            skills?: components["schemas"]["SkillGroup"][];
+            /** Summary Facts */
+            summary_facts?: components["schemas"]["SummaryFact"][];
+        };
+        /** MasterFactsUpdateRequest */
+        MasterFactsUpdateRequest: {
+            /** Certifications */
+            certifications?: components["schemas"]["CertificationEntryInput"][];
+            /** Education */
+            education?: components["schemas"]["EducationEntryInput"][];
+            /** Experience */
+            experience?: components["schemas"]["ExperienceEntryInput"][];
+            /** Languages */
+            languages?: components["schemas"]["LanguageEntryInput"][];
+            /** Projects */
+            projects?: components["schemas"]["ProjectEntryInput"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Skills */
+            skills?: components["schemas"]["SkillGroupInput"][];
+            /** Summary Facts */
+            summary_facts?: components["schemas"]["SummaryFactInput"][];
+        };
         /** PrepareCvResponse */
         PrepareCvResponse: {
             application: components["schemas"]["ApplicationSummaryView"];
@@ -972,6 +1218,48 @@ export interface components {
             form_answers: {
                 [key: string]: string;
             };
+        };
+        /** ProjectEntry */
+        ProjectEntry: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Highlights */
+            highlights?: components["schemas"]["ExperienceHighlight"][];
+            /** Name */
+            name: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Tags */
+            tags?: string[];
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+        };
+        /** ProjectEntryInput */
+        ProjectEntryInput: {
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Highlights */
+            highlights?: components["schemas"]["ExperienceHighlightInput"][];
+            /** Name */
+            name: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Tags */
+            tags?: string[];
+            /**
+             * Url
+             * @default
+             */
+            url: string;
         };
         /** QaViolationView */
         QaViolationView: {
@@ -1050,6 +1338,46 @@ export interface components {
          * @enum {string}
          */
         ScraperRunStatus: "running" | "success" | "zero_results" | "error";
+        /** SkillGroup */
+        SkillGroup: {
+            /** Category */
+            category: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Items */
+            items?: string[];
+            /** Tags */
+            tags?: string[];
+        };
+        /** SkillGroupInput */
+        SkillGroupInput: {
+            /** Category */
+            category: string;
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Items */
+            items?: string[];
+            /** Tags */
+            tags?: string[];
+        };
+        /** SummaryFact */
+        SummaryFact: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Statement */
+            statement: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /** SummaryFactInput */
+        SummaryFactInput: {
+            /** Evidence Id */
+            evidence_id?: string | null;
+            /** Statement */
+            statement: string;
+            /** Tags */
+            tags?: string[];
+        };
         /** TrackMatchView */
         TrackMatchView: {
             /** Ats Keywords Matched */
@@ -2160,6 +2488,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_get_user_master_facts_api_users__user_id__master_facts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MasterFacts"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_update_user_master_facts_api_users__user_id__master_facts_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MasterFactsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MasterFacts"];
                 };
             };
             /** @description Validation Error */

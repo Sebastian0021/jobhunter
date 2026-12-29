@@ -26,6 +26,7 @@ from app.backend.api.schemas import (
     JobsListResponse,
     KanbanApplicationItem,
     ManualOfferRequest,
+    MasterFactsUpdateRequest,
     PrepareCvResponse,
     QaViolationView,
     RejectJobRequest,
@@ -45,6 +46,7 @@ from app.backend.api.service import (
     get_job_detail,
     get_scraper_health,
     get_track_scoring_config,
+    get_user_master_facts,
     get_verified_cv_pdf_path,
     list_applications,
     list_jobs,
@@ -56,6 +58,7 @@ from app.backend.api.service import (
     run_cleanup_for_user,
     score_single_job_for_track,
     update_track_scoring_config,
+    update_user_master_facts,
     update_user_profile,
     upsert_application_for_job,
 )
@@ -70,7 +73,7 @@ from app.shared.config import (
     load_runtime_bundle,
     load_user_bundle,
 )
-from app.shared.contracts import ApplicationStatus, ScoreGrade
+from app.shared.contracts import ApplicationStatus, MasterFacts, ScoreGrade
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _RESERVED_PREFIXES = ("api", "health")
@@ -194,6 +197,27 @@ def create_app(
     def api_update_user(user_id: str, payload: UserUpdateRequest) -> UserSummary:
         with _http_errors():
             return update_user_profile(_env(), user_id=user_id, update=payload)
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/master-facts",
+        response_model=MasterFacts,
+        tags=["users", "career"],
+    )
+    def api_get_user_master_facts(user_id: str) -> MasterFacts:
+        with _http_errors():
+            return get_user_master_facts(_bundle(user_id))
+
+    @fastapi_app.put(
+        "/api/users/{user_id}/master-facts",
+        response_model=MasterFacts,
+        tags=["users", "career"],
+    )
+    def api_update_user_master_facts(
+        user_id: str,
+        payload: MasterFactsUpdateRequest,
+    ) -> MasterFacts:
+        with _http_errors():
+            return update_user_master_facts(_bundle(user_id), update=payload)
 
     @fastapi_app.get(
         "/api/users/{user_id}/tracks",

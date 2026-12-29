@@ -23,6 +23,7 @@ from app.backend.api.schemas import (
     JobSummaryView,
     KanbanApplicationItem,
     ManualOfferRequest,
+    MasterFactsUpdateRequest,
     PrepareCvResponse,
     RejectJobResponse,
     ScraperHealthResponse,
@@ -48,7 +49,12 @@ from app.backend.pipeline import (
     sync_tracks_to_db,
 )
 from app.backend.prefilter import evaluate_offer_for_track
-from app.hermes.profiles import save_track_profile_yaml, save_user_profile_yaml
+from app.hermes.profiles import (
+    assign_missing_evidence_ids,
+    save_master_facts_yaml,
+    save_track_profile_yaml,
+    save_user_profile_yaml,
+)
 from app.shared.config import (
     EnvSettings,
     PiiSettings,
@@ -61,6 +67,7 @@ from app.shared.config import (
 from app.shared.contracts import (
     ApplicationStatus,
     LexicalMatchBreakdown,
+    MasterFacts,
     ScoreGrade,
     ScraperRunStatus,
     TrackProfile,
@@ -1378,3 +1385,19 @@ def update_track_scoring_config(
         recalculated_matches=recalculated,
         passed_matches=passed_matches,
     )
+
+
+def get_user_master_facts(bundle: RuntimeBundle) -> MasterFacts:
+    """Return the validated MasterFacts career bank for the selected user."""
+    return bundle.master_facts
+
+
+def update_user_master_facts(
+    bundle: RuntimeBundle,
+    *,
+    update: MasterFactsUpdateRequest,
+) -> MasterFacts:
+    """Assign missing evidence_ids, enforce anti-PII, and atomically save master_facts.yaml."""
+    raw_payload = update.model_dump(mode="json")
+    with_ids = assign_missing_evidence_ids(raw_payload)
+    return save_master_facts_yaml(with_ids, bundle.resolved_master_facts_path)

@@ -40,6 +40,16 @@ export type CleanupResponse = Schemas["CleanupResponse"]
 export type IngestRunRequest = Schemas["IngestRunRequest"]
 export type IngestRunStatusView = Schemas["IngestRunStatusView"]
 export type IngestProgressEventView = Schemas["IngestProgressEventView"]
+export type MasterFacts = Schemas["MasterFacts"]
+export type MasterFactsUpdateRequest = Schemas["MasterFactsUpdateRequest"]
+export type SummaryFactInput = Schemas["SummaryFactInput"]
+export type ExperienceEntryInput = Schemas["ExperienceEntryInput"]
+export type ExperienceHighlightInput = Schemas["ExperienceHighlightInput"]
+export type ProjectEntryInput = Schemas["ProjectEntryInput"]
+export type EducationEntryInput = Schemas["EducationEntryInput"]
+export type CertificationEntryInput = Schemas["CertificationEntryInput"]
+export type SkillGroupInput = Schemas["SkillGroupInput"]
+export type LanguageEntryInput = Schemas["LanguageEntryInput"]
 
 export type JobsQuery = NonNullable<operations["api_list_jobs_api_jobs_get"]["parameters"]["query"]>
 export type UserJobsQuery = NonNullable<
@@ -107,6 +117,12 @@ export const fetchUsers = () =>
 
 export const updateUser = (userId: string, body: UserUpdateRequest) =>
   request<UserSummary>("PUT", `/api/users/${enc(userId)}`, { body })
+
+export const fetchUserMasterFacts = (userId: string) =>
+  request<MasterFacts>("GET", `/api/users/${enc(userId)}/master-facts`)
+
+export const updateUserMasterFacts = (userId: string, body: MasterFactsUpdateRequest) =>
+  request<MasterFacts>("PUT", `/api/users/${enc(userId)}/master-facts`, { body })
 
 export const fetchUserTracks = (userId: string) =>
   request<Schemas["TracksListResponse"]>("GET", `/api/users/${enc(userId)}/tracks`).then(
