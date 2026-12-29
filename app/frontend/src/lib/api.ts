@@ -22,7 +22,23 @@ export type ApplicationStatus = Schemas["ApplicationStatus"]
 export type ApplicationUpdateRequest = Schemas["ApplicationUpdateRequest"]
 export type ScraperHealthResponse = Schemas["ScraperHealthResponse"]
 export type IngestorHealthItem = Schemas["IngestorHealthItem"]
+export type PrepareCvRequest = Schemas["PrepareCvRequest"]
+export type PrepareCvOptionsRequest = Schemas["PrepareCvOptionsRequest"]
 export type PrepareCvResponse = Schemas["PrepareCvResponse"]
+export type CvLanguageOption = Schemas["PrepareCvRequest"]["language"]
+export type CvPdfLang = NonNullable<
+  NonNullable<
+    operations["api_download_user_cv_pdf_api_users__user_id__jobs__job_id__tracks__track_id__cv_pdf_get"]["parameters"]["query"]
+  >["lang"]
+>
+export type CvSettings = Schemas["CvSettings"]
+export type SalaryExpectation = Schemas["SalaryExpectation"]
+export type SalaryPeriod = Schemas["SalaryPeriod"]
+export type FormAnswers = Schemas["FormAnswers"]
+export type WorkMode = Schemas["WorkMode"]
+export type UserContactProfile = Schemas["UserContactProfile"]
+export type SocialNetworkEntry = Schemas["SocialNetworkEntry"]
+export type EnrichJobResponse = Schemas["EnrichJobResponse"]
 export type QaViolationView = Schemas["QaViolationView"]
 export type ScoreGrade = Schemas["ScoreGrade"]
 export type BatchScoreResponse = Schemas["BatchScoreResponse"]
@@ -124,6 +140,12 @@ export const fetchUserMasterFacts = (userId: string) =>
 export const updateUserMasterFacts = (userId: string, body: MasterFactsUpdateRequest) =>
   request<MasterFacts>("PUT", `/api/users/${enc(userId)}/master-facts`, { body })
 
+export const fetchUserContact = (userId: string) =>
+  request<UserContactProfile>("GET", `/api/users/${enc(userId)}/contact`)
+
+export const updateUserContact = (userId: string, body: UserContactProfile) =>
+  request<UserContactProfile>("PUT", `/api/users/${enc(userId)}/contact`, { body })
+
 export const fetchUserTracks = (userId: string) =>
   request<Schemas["TracksListResponse"]>("GET", `/api/users/${enc(userId)}/tracks`).then(
     (r) => r.tracks
@@ -134,6 +156,11 @@ export const fetchUserJobs = (userId: string, query: UserJobsQuery) =>
 
 export const fetchUserJobDetail = (userId: string, jobId: number, trackId?: string) =>
   request<JobDetailResponse>("GET", `/api/users/${enc(userId)}/jobs/${jobId}`, {
+    query: { track_id: trackId },
+  })
+
+export const enrichUserJob = (userId: string, jobId: number, trackId?: string) =>
+  request<EnrichJobResponse>("POST", `/api/users/${enc(userId)}/jobs/${jobId}/enrich`, {
     query: { track_id: trackId },
   })
 
@@ -168,14 +195,32 @@ export const scoreUserJobForTrack = (userId: string, jobId: number, trackId: str
     `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/score`
   )
 
-export const prepareUserJobCv = (userId: string, jobId: number, trackId: string) =>
+export const prepareUserJobCv = (
+  userId: string,
+  jobId: number,
+  trackId: string,
+  language?: CvLanguageOption
+) =>
   request<PrepareCvResponse>(
     "POST",
-    `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/prepare`
+    `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/prepare`,
+    language ? { body: { language } } : {}
   )
 
-export const getUserCvPdfUrl = (userId: string, jobId: number, trackId: string) =>
-  `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/cv.pdf`
+export const prepareUserCv = prepareUserJobCv
+
+export const getUserCvPdfUrl = (
+  userId: string,
+  jobId: number,
+  trackId: string,
+  lang?: CvPdfLang
+) => `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/cv.pdf${toQueryString({ lang })}`
+
+export const getUserTrackCvPreviewUrl = (
+  userId: string,
+  trackId: string,
+  lang?: CvPdfLang
+) => `/api/users/${enc(userId)}/tracks/${enc(trackId)}/cv-preview.pdf${toQueryString({ lang })}`
 
 export const fetchUserTrackScoring = (userId: string, trackId: string) =>
   request<TrackScoringConfigView>(
@@ -235,8 +280,16 @@ export const scoreJobForTrack = (jobId: number, trackId: string) =>
 export const runBatchScoring = (limit = 25) =>
   request<BatchScoreResponse>("POST", "/api/scoring/run", { body: { limit } })
 
-export const prepareJobCv = (jobId: number, trackId: string) =>
-  request<PrepareCvResponse>("POST", `/api/jobs/${jobId}/tracks/${enc(trackId)}/prepare`)
+export const prepareJobCv = (
+  jobId: number,
+  trackId: string,
+  language?: CvLanguageOption
+) =>
+  request<PrepareCvResponse>(
+    "POST",
+    `/api/jobs/${jobId}/tracks/${enc(trackId)}/prepare`,
+    language ? { body: { language } } : {}
+  )
 
 export const updateApplication = (
   jobId: number,
@@ -249,8 +302,8 @@ export const updateApplication = (
     { body }
   )
 
-export const getCvPdfUrl = (jobId: number, trackId: string) =>
-  `/api/jobs/${jobId}/tracks/${enc(trackId)}/cv.pdf`
+export const getCvPdfUrl = (jobId: number, trackId: string, lang?: CvPdfLang) =>
+  `/api/jobs/${jobId}/tracks/${enc(trackId)}/cv.pdf${toQueryString({ lang })}`
 
 export const fetchTrackScoring = (trackId: string) =>
   request<TrackScoringConfigView>("GET", `/api/tracks/${enc(trackId)}/scoring`)
