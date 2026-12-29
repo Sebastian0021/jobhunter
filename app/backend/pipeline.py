@@ -536,30 +536,20 @@ def reject_job_permanently(
                     now_iso,
                 ),
             )
-            if track_id is not None:
-                conn.execute(
-                    "DELETE FROM job_matches WHERE user_id = ? AND job_id = ? AND track_id = ?;",
-                    (user_id, job_id, track_id),
-                )
-                conn.execute(
-                    """
-                    DELETE FROM applications
-                    WHERE user_id = ? AND job_id = ? AND track_id = ? AND status = 'new';
-                    """,
-                    (user_id, job_id, track_id),
-                )
-            else:
-                conn.execute(
-                    "DELETE FROM job_matches WHERE user_id = ? AND job_id = ?;",
-                    (user_id, job_id),
-                )
-                conn.execute(
-                    """
-                    DELETE FROM applications
-                    WHERE user_id = ? AND job_id = ? AND status = 'new';
-                    """,
-                    (user_id, job_id),
-                )
+            # permanent_rejects is keyed by (user_id, dedup_hash), so remove
+            # matches/new apps across all tracks of this user only.
+            _ = track_id
+            conn.execute(
+                "DELETE FROM job_matches WHERE user_id = ? AND job_id = ?;",
+                (user_id, job_id),
+            )
+            conn.execute(
+                """
+                DELETE FROM applications
+                WHERE user_id = ? AND job_id = ? AND status = 'new';
+                """,
+                (user_id, job_id),
+            )
         return True
     finally:
         conn.close()

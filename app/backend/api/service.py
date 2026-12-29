@@ -572,6 +572,11 @@ def list_jobs(
                 ON a.job_id = j.id AND a.user_id = jm.user_id AND a.track_id = jm.track_id
         """
         params.extend([user_id, track_id])
+        where_clauses.append(
+            "NOT EXISTS (SELECT 1 FROM permanent_rejects AS pr "
+            "WHERE pr.user_id = ? AND pr.dedup_hash = j.dedup_hash)"
+        )
+        params.append(user_id)
         if prefilter_only:
             where_clauses.append("jm.prefilter_passed = 1")
         if grade is not None:
@@ -608,12 +613,11 @@ def list_jobs(
                 f"EXISTS (SELECT 1 FROM job_matches AS jm WHERE {' AND '.join(sub_clauses)})"
             )
             params.extend(sub_params)
-        if scope_to_user:
-            where_clauses.append(
-                "NOT EXISTS (SELECT 1 FROM permanent_rejects AS pr "
-                "WHERE pr.user_id = ? AND pr.dedup_hash = j.dedup_hash)"
-            )
-            params.append(user_id)
+        where_clauses.append(
+            "NOT EXISTS (SELECT 1 FROM permanent_rejects AS pr "
+            "WHERE pr.user_id = ? AND pr.dedup_hash = j.dedup_hash)"
+        )
+        params.append(user_id)
         if application_status is not None:
             where_clauses.append(
                 "EXISTS (SELECT 1 FROM applications AS a "

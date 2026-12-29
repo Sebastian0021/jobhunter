@@ -614,7 +614,8 @@ export function ExperienceAndTtlCard({
             <Field>
               <FieldLabel>Nivel de experiencia buscado</FieldLabel>
               <FieldDescription>
-                Ajusta la prioridad del perfil según la seniority que te interesa.
+                Referencia / metadata del perfil para orientar la búsqueda (no aplica filtro
+                automático duro; el corte numérico es el tope de años de experiencia).
               </FieldDescription>
               <ToggleGroup
                 size="sm"

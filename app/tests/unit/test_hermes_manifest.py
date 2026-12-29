@@ -560,3 +560,48 @@ def test_task8_user_yaml_example_and_unified_skills_v1_v2() -> None:
     skills_readme = (SKILLS_SRC / "README.md").read_text(encoding="utf-8")
     assert "job-hunter-ops" in skills_readme
     assert "data/users/" in skills_readme
+
+
+def test_check_setup_uses_multi_user_facts_and_prefixed_pii(
+    tmp_path: Path,
+    capsys: object,
+) -> None:
+    from app.hermes.cli import main as cli_main
+
+    data_dir = tmp_path / "data"
+    user_dir = data_dir / "users" / "user-a"
+    (user_dir / "tracks").mkdir(parents=True)
+    (data_dir / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (user_dir / "user.yaml").write_text(
+        "schema_version: 1\nuser_id: user-a\ndisplay_name: User A\n",
+        encoding="utf-8",
+    )
+    (user_dir / "master_facts.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        f"JOBHUNTER_DATA_DIR={data_dir}\n"
+        f"JOBHUNTER_CONFIG_PATH={data_dir / 'config.yaml'}\n"
+        f"JOBHUNTER_DB_PATH={data_dir / 'jobs.sqlite'}\n"
+        "OPENCODE_GO_API_KEY=sk-test\n"
+        "TELEGRAM_OWNER_USER_ID=123456\n"
+        "USER_USER_A_CANDIDATE_FULL_NAME=Alice Test\n"
+        "USER_USER_A_CANDIDATE_EMAIL=alice@example.org\n",
+        encoding="utf-8",
+    )
+    rc = cli_main(
+        [
+            "--env-file",
+            str(env_path),
+            "check-setup",
+            "--user",
+            "user-a",
+            "--hermes-home",
+            str(tmp_path / "hermes-home"),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)  # type: ignore[union-attr]
+    assert payload["master_facts_exists"] is True
+    assert "CANDIDATE_FULL_NAME" not in payload["missing_optional_pii_env"]
+    assert "CANDIDATE_EMAIL" not in payload["missing_optional_pii_env"]
+    assert "CANDIDATE_PHONE" in payload["missing_optional_pii_env"]

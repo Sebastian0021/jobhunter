@@ -147,12 +147,18 @@ class OptimizerReport(StrictModel):
     telegram_message: str
 
 
-def proposals_store_path(data_dir: Path) -> Path:
+def proposals_store_path(data_dir: Path, *, user_id: str | None = None) -> Path:
+    if user_id:
+        return data_dir / "hermes" / user_id / "proposals.json"
     return data_dir / PROPOSALS_RELPATH
 
 
-def load_proposals(data_dir: Path) -> list[OptimizationProposal]:
-    path = proposals_store_path(data_dir)
+def _bundle_proposals_user_id(bundle: RuntimeBundle) -> str | None:
+    return bundle.user.user_id if bundle.user_dir is not None else None
+
+
+def load_proposals(data_dir: Path, *, user_id: str | None = None) -> list[OptimizationProposal]:
+    path = proposals_store_path(data_dir, user_id=user_id)
     if not path.is_file():
         return []
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -161,8 +167,13 @@ def load_proposals(data_dir: Path) -> list[OptimizationProposal]:
     return [OptimizationProposal.model_validate(item) for item in raw]
 
 
-def save_proposals(data_dir: Path, proposals: list[OptimizationProposal]) -> Path:
-    path = proposals_store_path(data_dir)
+def save_proposals(
+    data_dir: Path,
+    proposals: list[OptimizationProposal],
+    *,
+    user_id: str | None = None,
+) -> Path:
+    path = proposals_store_path(data_dir, user_id=user_id)
     serialized = json.dumps(
         [item.model_dump(mode="json") for item in proposals],
         ensure_ascii=False,
@@ -444,7 +455,8 @@ def generate_optimization_proposals(
         )
         llm_out = OptimizerLlmResponse.model_validate(raw_out)
 
-    existing = load_proposals(bundle.env.jobhunter_data_dir)
+    store_user_id = _bundle_proposals_user_id(bundle)
+    existing = load_proposals(bundle.env.jobhunter_data_dir, user_id=store_user_id)
     by_id = {item.proposal_id: item for item in existing}
     generated: list[OptimizationProposal] = []
     created_at = _utc_now()
@@ -470,7 +482,11 @@ def generate_optimization_proposals(
         generated.append(proposal)
 
     if generated:
-        save_proposals(bundle.env.jobhunter_data_dir, list(by_id.values()))
+        save_proposals(
+            bundle.env.jobhunter_data_dir,
+            list(by_id.values()),
+            user_id=store_user_id,
+        )
 
     telegram_message = format_optimizer_telegram_message(llm_out.summary, generated, metrics)
     return OptimizerReport(
@@ -484,7 +500,7 @@ def generate_optimization_proposals(
 
 
 def _apply_track_proposal(bundle: RuntimeBundle, proposal: OptimizationProposal) -> None:
-    tracks_dir = Path(bundle.config.app.tracks_dir)
+    tracks_dir = bundle.resolved_tracks_dir
     tracks = load_tracks(tracks_dir)
     if proposal.target_track_id is None or proposal.target_track_id not in tracks:
         msg = f"Target track {proposal.target_track_id!r} not found."
@@ -522,7 +538,12 @@ def _apply_track_proposal(bundle: RuntimeBundle, proposal: OptimizationProposal)
         msg = f"Unsupported track proposal action: {action.value}"
         raise ValueError(msg)
 
-    save_track_profile_yaml(track_data, tracks_dir, db_path=bundle.env.jobhunter_db_path)
+    save_track_profile_yaml(
+        track_data,
+        tracks_dir,
+        db_path=bundle.env.jobhunter_db_path,
+        user_id=bundle.user.user_id,
+    )
 
 
 def _apply_ingestor_proposal(bundle: RuntimeBundle, proposal: OptimizationProposal) -> None:
@@ -551,7 +572,8 @@ def resolve_proposal_decision(
     assert_telegram_owner(actor_user_id, bundle.env.telegram_owner_user_id)
     parsed = parse_proposal_callback(callback_data)
 
-    proposals = load_proposals(bundle.env.jobhunter_data_dir)
+    store_user_id = _bundle_proposals_user_id(bundle)
+    proposals = load_proposals(bundle.env.jobhunter_data_dir, user_id=store_user_id)
     target_index: int | None = None
     for idx, item in enumerate(proposals):
         if item.proposal_id == parsed.proposal_id:
@@ -581,5 +603,5 @@ def resolve_proposal_decision(
         )
 
     proposals[target_index] = updated
-    save_proposals(bundle.env.jobhunter_data_dir, proposals)
+    save_proposals(bundle.env.jobhunter_data_dir, proposals, user_id=store_user_id)
     return updated

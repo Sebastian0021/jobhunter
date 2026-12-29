@@ -29,16 +29,16 @@ Si estás ejecutando esta skill interactivamente desde un subagente de Hermes en
    ```bash
    .venv/bin/python -m app.backend.cv_engine.qa_cv_gate \
      --draft /tmp/draft.json \
-     --master-facts data/profiles/master_facts.yaml \
-     --track data/profiles/tracks/<slug>.yaml
+     --master-facts data/users/<user_id>/master_facts.yaml \
+     --track data/users/<user_id>/tracks/<slug>.yaml
    ```
 2. Compila el PDF 100% offline (la CLI inyecta PII internamente desde `.env` sin exponerla al agente):
    ```bash
    .venv/bin/python -m app.backend.cv_engine.rendercv_runner \
      --draft /tmp/draft.json \
-     --master-facts data/profiles/master_facts.yaml \
-     --track data/profiles/tracks/<slug>.yaml \
-     --output-pdf data/cvs/<slug>/cv.pdf
+     --master-facts data/users/<user_id>/master_facts.yaml \
+     --track data/users/<user_id>/tracks/<slug>.yaml \
+     --output-pdf data/cvs/<user_id>/<slug>/cv.pdf
    ```
 
 ## Formato de Salida Obligatorio (modo headless JSON)

@@ -16,6 +16,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.shared.contracts import AppYamlConfig, MasterFacts, TrackProfile, UserProfile
 
 DEFAULT_USER_ID = "default"
+USER_PII_ENV_KEY_RE = re.compile(r"^USER_[A-Z0-9_]+_CANDIDATE_")
 _USER_ENV_NORMALIZE_RE = re.compile(r"[^A-Z0-9]+")
 _PII_FIELD_ENV_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("candidate_full_name", "FULL_NAME"),
