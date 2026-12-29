@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,13 +14,17 @@ from app.backend.api.schemas import (
     ApplicationSummaryView,
     ApplicationUpdateRequest,
     BatchScoreResponse,
+    CleanupRequest,
+    CleanupResponse,
     IngestorHealthItem,
     JobDetailResponse,
     JobListItem,
     JobsListResponse,
     JobSummaryView,
     KanbanApplicationItem,
+    ManualOfferRequest,
     PrepareCvResponse,
+    RejectJobResponse,
     ScraperHealthResponse,
     TrackMatchView,
     TrackScoringConfigView,
@@ -28,21 +32,39 @@ from app.backend.api.schemas import (
     TrackScoringUpdateResponse,
     TracksListResponse,
     TrackSummary,
+    UsersListResponse,
+    UserSummary,
+    UserUpdateRequest,
 )
 from app.backend.cv_engine.rendercv_runner import prepare_tailored_cv_for_job
 from app.backend.ingestors import IngestorRegistry
 from app.backend.ingestors.enrichment import enrich_job_description_in_db
 from app.backend.llm.hermes_client import HermesClient, row_to_job_offer, score_pending_matches
-from app.backend.pipeline import recalculate_lexical_scores, sync_tracks_to_db
+from app.backend.pipeline import (
+    add_manual_offer,
+    clean_expired_jobs,
+    recalculate_lexical_scores,
+    reject_job_permanently,
+    sync_tracks_to_db,
+)
 from app.backend.prefilter import evaluate_offer_for_track
-from app.hermes.profiles import save_track_profile_yaml
-from app.shared.config import PiiSettings, RuntimeBundle
+from app.hermes.profiles import save_track_profile_yaml, save_user_profile_yaml
+from app.shared.config import (
+    EnvSettings,
+    PiiSettings,
+    RuntimeBundle,
+    list_user_profiles,
+    load_pii_for_user,
+    load_runtime_bundle,
+    load_user_bundle,
+)
 from app.shared.contracts import (
     ApplicationStatus,
     LexicalMatchBreakdown,
     ScoreGrade,
     ScraperRunStatus,
     TrackProfile,
+    UserProfile,
     WorkMode,
 )
 from app.shared.db import init_db, write_transaction
@@ -152,11 +174,31 @@ def _row_to_match_view(row: sqlite3.Row, *, prefix: str = "") -> TrackMatchView 
     )
 
 
+def _extract_contact_email(raw_payload_json: str | None) -> str | None:
+    if not raw_payload_json:
+        return None
+    try:
+        loaded = json.loads(raw_payload_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    raw_email = loaded.get("contact_email")
+    if isinstance(raw_email, str) and raw_email.strip():
+        return raw_email.strip()
+    return None
+
+
+def _effective_cv_enabled(user: UserProfile, track: TrackProfile) -> bool:
+    return track.cv_enabled if track.cv_enabled is not None else user.cv_enabled
+
+
 def _row_to_application_view(
     row: sqlite3.Row,
     *,
     data_dir: Path,
     prefix: str = "",
+    url_prefix: str = "/api",
 ) -> ApplicationSummaryView | None:
     status_raw = row[f"{prefix}status"]
     if status_raw is None:
@@ -170,11 +212,126 @@ def _row_to_application_view(
         track_id=track_id,
         status=ApplicationStatus(status_raw),
         has_cv_pdf=has_pdf,
-        cv_download_url=(f"/api/jobs/{job_id}/tracks/{track_id}/cv.pdf" if has_pdf else None),
+        cv_download_url=(
+            f"{url_prefix}/jobs/{job_id}/tracks/{track_id}/cv.pdf" if has_pdf else None
+        ),
         form_answers=_parse_str_dict(row[f"{prefix}form_answers_json"]),
         notes=row[f"{prefix}notes"],
         applied_at=_parse_dt(row[f"{prefix}applied_at"]),
         updated_at=_require_dt(row[f"{prefix}updated_at"]),
+    )
+
+
+def _load_user_db_counts(
+    db_path: Path,
+) -> tuple[dict[str, int], dict[str, int]]:
+    conn = init_db(db_path)
+    try:
+        match_counts = {
+            str(row["user_id"]): int(row["matched_count"] or 0)
+            for row in conn.execute(
+                """
+                SELECT
+                    user_id,
+                    SUM(CASE WHEN prefilter_passed = 1 THEN 1 ELSE 0 END) AS matched_count
+                FROM job_matches
+                GROUP BY user_id;
+                """
+            ).fetchall()
+        }
+        app_counts = {
+            str(row["user_id"]): int(row["apps_count"] or 0)
+            for row in conn.execute(
+                "SELECT user_id, COUNT(*) AS apps_count FROM applications GROUP BY user_id;"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    return match_counts, app_counts
+
+
+def _build_user_summary(
+    user: UserProfile,
+    tracks: dict[str, TrackProfile],
+    *,
+    matched_jobs_count: int,
+    applications_count: int,
+) -> UserSummary:
+    return UserSummary(
+        user_id=user.user_id,
+        display_name=user.display_name,
+        cv_enabled=user.cv_enabled,
+        default_max_active_days=user.default_max_active_days,
+        tracks_count=len(tracks),
+        active_tracks_count=sum(1 for t in tracks.values() if t.enabled),
+        matched_jobs_count=matched_jobs_count,
+        applications_count=applications_count,
+    )
+
+
+def list_users(env: EnvSettings) -> UsersListResponse:
+    """List 0..N configured users with dynamic track, match, and application counts."""
+    discovered = list_user_profiles(env)
+    bundles: list[RuntimeBundle] = []
+    if discovered:
+        for profile in discovered:
+            bundles.append(load_user_bundle(env, user_id=profile.user_id))
+    else:
+        legacy = load_runtime_bundle(env)
+        if legacy.tracks:
+            bundles.append(legacy)
+
+    if not bundles:
+        return UsersListResponse(users=[])
+
+    match_counts, app_counts = _load_user_db_counts(env.jobhunter_db_path)
+    summaries = [
+        _build_user_summary(
+            b.user,
+            b.tracks,
+            matched_jobs_count=match_counts.get(b.user.user_id, 0),
+            applications_count=app_counts.get(b.user.user_id, 0),
+        )
+        for b in bundles
+    ]
+    return UsersListResponse(users=summaries)
+
+
+def update_user_profile(
+    env: EnvSettings,
+    *,
+    user_id: str,
+    update: UserUpdateRequest,
+) -> UserSummary:
+    """Validate (anti-PII), atomically update user.yaml + SQLite, and return UserSummary."""
+    bundle = load_user_bundle(env, user_id=user_id)
+    changes: dict[str, Any] = {}
+    if update.display_name is not None:
+        cleaned_name = update.display_name.strip()
+        if not cleaned_name:
+            msg = "display_name cannot be empty"
+            raise ValueError(msg)
+        changes["display_name"] = cleaned_name
+    if update.cv_enabled is not None:
+        changes["cv_enabled"] = update.cv_enabled
+    if update.default_max_active_days is not None:
+        changes["default_max_active_days"] = update.default_max_active_days
+
+    merged = bundle.user.model_copy(update=changes)
+    users_dir = (
+        bundle.user_dir.parent if bundle.user_dir is not None else env.jobhunter_data_dir / "users"
+    )
+    saved, _ = save_user_profile_yaml(
+        merged.model_dump(mode="json"),
+        users_dir,
+        db_path=env.jobhunter_db_path,
+    )
+    match_counts, app_counts = _load_user_db_counts(env.jobhunter_db_path)
+    return _build_user_summary(
+        saved,
+        bundle.tracks,
+        matched_jobs_count=match_counts.get(saved.user_id, 0),
+        applications_count=app_counts.get(saved.user_id, 0),
     )
 
 
@@ -233,6 +390,8 @@ def get_scraper_health(bundle: RuntimeBundle) -> ScraperHealthResponse:
 
     for cfg in bundle.config.ingestors:
         configured_ids.add(cfg.id)
+        if cfg.type == "imap_eml" and not cfg.enabled:
+            continue
         items.append(_build_item(cfg.id, cfg.type, cfg.enabled))
 
     for extra_id in sorted(runs_by_id.keys() - configured_ids):
@@ -310,6 +469,11 @@ def list_track_summaries(bundle: RuntimeBundle) -> TracksListResponse:
                 track_id=track.track_id,
                 display_name=track.display_name or track.track_id,
                 enabled=track.enabled,
+                is_default=track.is_default,
+                cv_enabled=track.cv_enabled,
+                effective_cv_enabled=_effective_cv_enabled(bundle.user, track),
+                experience_level=track.experience_level,
+                ingestors=list(track.ingestors),
                 target_roles=list(track.target_roles),
                 locations=list(track.locations),
                 work_modes=list(track.work_modes),
@@ -374,11 +538,16 @@ def list_jobs(
     prefilter_only: bool = True,
     grade: ScoreGrade | None = None,
     application_status: ApplicationStatus | None = None,
+    source_id: str | None = None,
+    max_age_days: int | None = None,
+    min_lexical_score: float | None = None,
     search: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    url_prefix: str = "/api",
+    scope_to_user: bool = False,
 ) -> JobsListResponse:
-    """List ingested jobs optionally scoped to a dynamic track_id, score grade, and status."""
+    """List ingested jobs optionally scoped to a dynamic track_id, portal, age, and score."""
     if track_id is not None and track_id not in bundle.tracks:
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
@@ -401,6 +570,9 @@ def list_jobs(
         if grade is not None:
             where_clauses.append("jm.score_grade = ?")
             params.append(grade.value)
+        if min_lexical_score is not None:
+            where_clauses.append("jm.lexical_score IS NOT NULL AND jm.lexical_score >= ?")
+            params.append(min_lexical_score)
         if application_status is not None:
             where_clauses.append("a.status = ?")
             params.append(application_status.value)
@@ -412,8 +584,44 @@ def list_jobs(
         select_cols = f"{_JOB_SELECT_COLUMNS}, {_MATCH_SELECT_COLUMNS}, {_APP_SELECT_COLUMNS}"
     else:
         joins = "FROM jobs AS j"
-        order_by = "ORDER BY j.ingested_at DESC, j.id DESC"
+        order_by = "ORDER BY COALESCE(j.published_at, j.ingested_at) DESC, j.id DESC"
         select_cols = _JOB_SELECT_COLUMNS
+        if scope_to_user or grade is not None or min_lexical_score is not None:
+            sub_clauses = ["jm.job_id = j.id", "jm.user_id = ?"]
+            sub_params: list[Any] = [user_id]
+            if prefilter_only:
+                sub_clauses.append("jm.prefilter_passed = 1")
+            if grade is not None:
+                sub_clauses.append("jm.score_grade = ?")
+                sub_params.append(grade.value)
+            if min_lexical_score is not None:
+                sub_clauses.append("jm.lexical_score IS NOT NULL AND jm.lexical_score >= ?")
+                sub_params.append(min_lexical_score)
+            where_clauses.append(
+                f"EXISTS (SELECT 1 FROM job_matches AS jm WHERE {' AND '.join(sub_clauses)})"
+            )
+            params.extend(sub_params)
+        if scope_to_user:
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM permanent_rejects AS pr "
+                "WHERE pr.user_id = ? AND pr.dedup_hash = j.dedup_hash)"
+            )
+            params.append(user_id)
+        if application_status is not None:
+            where_clauses.append(
+                "EXISTS (SELECT 1 FROM applications AS a "
+                "WHERE a.job_id = j.id AND a.user_id = ? AND a.status = ?)"
+            )
+            params.extend([user_id, application_status.value])
+
+    if source_id and source_id.strip():
+        where_clauses.append("j.source_id = ?")
+        params.append(source_id.strip())
+
+    if max_age_days is not None:
+        cutoff_iso = (datetime.now(UTC) - timedelta(days=max_age_days)).isoformat()
+        where_clauses.append("julianday(COALESCE(j.published_at, j.ingested_at)) >= julianday(?)")
+        params.append(cutoff_iso)
 
     if search and search.strip():
         needle = f"%{search.strip().lower()}%"
@@ -444,7 +652,12 @@ def list_jobs(
         job_view = _row_to_job_summary(row, prefix="j_")
         match_view = _row_to_match_view(row, prefix="m_") if track_id is not None else None
         app_view = (
-            _row_to_application_view(row, data_dir=bundle.env.jobhunter_data_dir, prefix="a_")
+            _row_to_application_view(
+                row,
+                data_dir=bundle.env.jobhunter_data_dir,
+                prefix="a_",
+                url_prefix=url_prefix,
+            )
             if track_id is not None
             else None
         )
@@ -458,8 +671,9 @@ def get_job_detail(
     *,
     job_id: int,
     track_id: str | None = None,
+    url_prefix: str = "/api",
 ) -> JobDetailResponse:
-    """Return full job offer detail plus per-track ATS matches and applications."""
+    """Return full job offer detail plus per-track matches, contact email, and applications."""
     if track_id is not None and track_id not in bundle.tracks:
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
@@ -467,7 +681,8 @@ def get_job_detail(
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         job_row = conn.execute(
-            f"SELECT {_JOB_SELECT_COLUMNS}, j.description_raw FROM jobs AS j WHERE j.id = ?;",
+            f"SELECT {_JOB_SELECT_COLUMNS}, j.description_raw, j.raw_payload_json "
+            "FROM jobs AS j WHERE j.id = ?;",
             (job_id,),
         ).fetchone()
         if job_row is None:
@@ -510,6 +725,7 @@ def get_job_detail(
                 row,
                 data_dir=bundle.env.jobhunter_data_dir,
                 prefix="a_",
+                url_prefix=url_prefix,
             )
         )
         is not None
@@ -517,8 +733,76 @@ def get_job_detail(
     return JobDetailResponse(
         job=_row_to_job_summary(job_row, prefix="j_"),
         description_raw=str(job_row["description_raw"]),
+        contact_email=_extract_contact_email(job_row["raw_payload_json"]),
         matches=matches,
         applications=applications,
+    )
+
+
+def reject_job_for_user(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    track_id: str | None = None,
+) -> RejectJobResponse:
+    """Permanently reject a job offer for this user so it will not resurface."""
+    if track_id is not None and track_id not in bundle.tracks:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+    rejected = reject_job_permanently(bundle, job_id=job_id, track_id=track_id)
+    if not rejected:
+        msg = f"Job id {job_id} not found"
+        raise KeyError(msg)
+    return RejectJobResponse(
+        user_id=bundle.user.user_id,
+        job_id=job_id,
+        rejected=True,
+    )
+
+
+def create_manual_offer_for_user(
+    bundle: RuntimeBundle,
+    *,
+    request: ManualOfferRequest,
+    url_prefix: str = "/api",
+) -> JobDetailResponse:
+    """Persist a manually submitted offer, score it for the user, and return its detail."""
+    job_id = add_manual_offer(
+        bundle,
+        title=request.title,
+        company=request.company,
+        url=request.url,
+        description=request.description,
+        location=request.location,
+        source_label=request.source_label,
+        published_at=request.published_at,
+        track_id=request.track_id,
+    )
+    return get_job_detail(
+        bundle,
+        job_id=job_id,
+        track_id=request.track_id,
+        url_prefix=url_prefix,
+    )
+
+
+def run_cleanup_for_user(
+    bundle: RuntimeBundle,
+    *,
+    request: CleanupRequest | None = None,
+) -> CleanupResponse:
+    """Run expired offer cleanup for a user while protecting Kanban applications."""
+    req = request or CleanupRequest()
+    report = clean_expired_jobs(
+        bundle,
+        track_id=req.track_id,
+        max_days_override=req.max_days_override,
+    )
+    return CleanupResponse(
+        user_id=report.user_id,
+        removed_matches=report.removed_matches,
+        removed_orphan_jobs=report.removed_orphan_jobs,
+        protected_kept=report.protected_kept,
     )
 
 
@@ -527,6 +811,7 @@ def list_applications(
     *,
     track_id: str | None = None,
     status: ApplicationStatus | None = None,
+    url_prefix: str = "/api",
 ) -> ApplicationsListResponse:
     """List Kanban applications enriched with job summary and match evaluation."""
     if track_id is not None and track_id not in bundle.tracks:
@@ -567,6 +852,7 @@ def list_applications(
             row,
             data_dir=bundle.env.jobhunter_data_dir,
             prefix="a_",
+            url_prefix=url_prefix,
         )
         if app_view is None:
             continue
@@ -720,6 +1006,7 @@ def prepare_cv_for_job_and_track(
     pii: PiiSettings | None = None,
     client: HermesClient | None = None,
     registry: IngestorRegistry | None = None,
+    url_prefix: str = "/api",
 ) -> PrepareCvResponse:
     """Run 1-click Hermes tailoring + fail-closed QA gate + offline RenderCV PDF generation."""
     if track_id not in bundle.tracks:
@@ -752,11 +1039,12 @@ def prepare_cv_for_job_and_track(
             registry=registry,
         )
 
+    resolved_pii = pii if pii is not None else load_pii_for_user(user_id)
     artifact = prepare_tailored_cv_for_job(
         bundle,
         job_id=job_id,
         track_id=track_id,
-        pii=pii,
+        pii=resolved_pii,
         client=client,
     )
 
@@ -775,6 +1063,7 @@ def prepare_cv_for_job_and_track(
             app_row,
             data_dir=bundle.env.jobhunter_data_dir,
             prefix="a_",
+            url_prefix=url_prefix,
         )
         if app_row is not None
         else None
@@ -829,6 +1118,7 @@ def upsert_application_for_job(
     job_id: int,
     track_id: str,
     update: ApplicationUpdateRequest,
+    url_prefix: str = "/api",
 ) -> KanbanApplicationItem:
     """Create or update an application Kanban state under BEGIN IMMEDIATE."""
     track = bundle.tracks.get(track_id)
@@ -935,6 +1225,7 @@ def upsert_application_for_job(
         joined,
         data_dir=bundle.env.jobhunter_data_dir,
         prefix="a_",
+        url_prefix=url_prefix,
     )
     if app_view is None:
         msg = f"Invalid application state for job {job_id} and track {track_id!r}"
@@ -947,10 +1238,28 @@ def upsert_application_for_job(
     )
 
 
-def _track_to_scoring_view(track: TrackProfile) -> TrackScoringConfigView:
+def _available_ingestor_ids(bundle: RuntimeBundle) -> list[str]:
+    return [
+        cfg.id
+        for cfg in bundle.config.ingestors
+        if not (cfg.type == "imap_eml" and not cfg.enabled)
+    ]
+
+
+def _track_to_scoring_view(
+    track: TrackProfile,
+    bundle: RuntimeBundle,
+) -> TrackScoringConfigView:
     return TrackScoringConfigView(
         track_id=track.track_id,
         display_name=track.display_name or track.track_id,
+        enabled=track.enabled,
+        is_default=track.is_default,
+        cv_enabled=track.cv_enabled,
+        effective_cv_enabled=_effective_cv_enabled(bundle.user, track),
+        experience_level=track.experience_level,
+        ingestors=list(track.ingestors),
+        available_ingestors=_available_ingestor_ids(bundle),
         search_queries=list(track.search_queries),
         target_roles=list(track.target_roles),
         required_keywords=list(track.required_keywords),
@@ -966,12 +1275,12 @@ def get_track_scoring_config(
     *,
     track_id: str,
 ) -> TrackScoringConfigView:
-    """Return editable lexical scoring and query configuration for a dynamic track."""
+    """Return editable lexical scoring, switches, and query configuration for a track."""
     track = bundle.tracks.get(track_id)
     if track is None:
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
-    return _track_to_scoring_view(track)
+    return _track_to_scoring_view(track, bundle)
 
 
 def _clean_str_list(values: list[str]) -> list[str]:
@@ -995,35 +1304,77 @@ def update_track_scoring_config(
     track_id: str,
     update: TrackScoringUpdateRequest,
 ) -> TrackScoringUpdateResponse:
-    """Validate (anti-PII), atomically update track YAML, and recalculate lexical scores."""
+    """Validate (anti-PII), atomically update track YAML (+ exclusive default), and recalculate."""
     track = bundle.tracks.get(track_id)
     if track is None:
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
 
-    merged_profile = track.model_copy(
-        update={
-            "search_queries": _clean_str_list(update.search_queries),
-            "target_roles": _clean_str_list(update.target_roles),
-            "required_keywords": _clean_str_list(update.required_keywords),
-            "preferred_keywords": _clean_str_list(update.preferred_keywords),
-            "dealbreakers": _clean_str_list(update.dealbreakers),
-            "locations": _clean_str_list(update.locations),
-            "lexical_scoring": update.lexical_scoring,
-        }
-    )
+    user_id = bundle.user.user_id
+    updates: dict[str, Any] = {
+        "search_queries": _clean_str_list(update.search_queries),
+        "target_roles": _clean_str_list(update.target_roles),
+        "required_keywords": _clean_str_list(update.required_keywords),
+        "preferred_keywords": _clean_str_list(update.preferred_keywords),
+        "dealbreakers": _clean_str_list(update.dealbreakers),
+        "locations": _clean_str_list(update.locations),
+        "lexical_scoring": update.lexical_scoring,
+    }
+    if update.display_name is not None:
+        cleaned_name = update.display_name.strip()
+        if not cleaned_name:
+            msg = "display_name cannot be empty"
+            raise ValueError(msg)
+        updates["display_name"] = cleaned_name
+    if update.enabled is not None:
+        updates["enabled"] = update.enabled
+    if update.is_default is not None:
+        updates["is_default"] = update.is_default
+    if "cv_enabled" in update.model_fields_set:
+        updates["cv_enabled"] = update.cv_enabled
+    if update.experience_level is not None:
+        updates["experience_level"] = update.experience_level
+    if update.ingestors is not None:
+        updates["ingestors"] = _clean_str_list(update.ingestors)
+
+    merged_profile = track.model_copy(update=updates)
     saved_profile, _ = save_track_profile_yaml(
         merged_profile.model_dump(mode="json"),
         bundle.resolved_tracks_dir,
         db_path=bundle.env.jobhunter_db_path,
-        user_id=bundle.user.user_id,
+        user_id=user_id,
     )
-    updated_bundle = replace(
-        bundle,
-        tracks={**bundle.tracks, track_id: saved_profile},
-    )
+
+    updated_tracks = dict(bundle.tracks)
+    updated_tracks[track_id] = saved_profile
+    if saved_profile.is_default:
+        for other_id, other_track in list(bundle.tracks.items()):
+            if other_id == track_id or not other_track.is_default:
+                continue
+            demoted, _ = save_track_profile_yaml(
+                other_track.model_copy(update={"is_default": False}).model_dump(mode="json"),
+                bundle.resolved_tracks_dir,
+                db_path=bundle.env.jobhunter_db_path,
+                user_id=user_id,
+            )
+            updated_tracks[other_id] = demoted
+
+    updated_bundle = replace(bundle, tracks=updated_tracks)
     recalculated = recalculate_lexical_scores(updated_bundle, track_id=track_id)
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        passed_row = conn.execute(
+            "SELECT COUNT(*) AS total FROM job_matches "
+            "WHERE user_id = ? AND track_id = ? AND prefilter_passed = 1;",
+            (user_id, track_id),
+        ).fetchone()
+        passed_matches = int(passed_row["total"]) if passed_row else 0
+    finally:
+        conn.close()
+
     return TrackScoringUpdateResponse(
-        config=_track_to_scoring_view(saved_profile),
+        config=_track_to_scoring_view(saved_profile, updated_bundle),
         recalculated_matches=recalculated,
+        passed_matches=passed_matches,
     )
