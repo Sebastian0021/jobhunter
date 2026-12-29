@@ -316,3 +316,77 @@ class IngestRunStatusView(ApiModel):
     last_event: IngestProgressEventView | None = None
     events_count: int = Field(default=0, ge=0)
     error_message: str | None = None
+
+
+class SummaryFactInput(ApiModel):
+    evidence_id: str | None = None
+    statement: str
+    tags: list[str] = Field(default_factory=list)
+
+
+class ExperienceHighlightInput(ApiModel):
+    evidence_id: str | None = None
+    text: str
+    metrics: list[str] = Field(default_factory=list)
+
+
+class ExperienceEntryInput(ApiModel):
+    evidence_id: str | None = None
+    organization: str
+    role: str
+    start_date: str
+    end_date: str = "present"
+    location: str = ""
+    tags: list[str] = Field(default_factory=list)
+    highlights: list[ExperienceHighlightInput] = Field(default_factory=list)
+
+
+class EducationEntryInput(ApiModel):
+    evidence_id: str | None = None
+    institution: str
+    degree: str
+    area: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class SkillGroupInput(ApiModel):
+    evidence_id: str | None = None
+    category: str
+    items: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+
+
+class CertificationEntryInput(ApiModel):
+    evidence_id: str | None = None
+    name: str
+    issuer: str = ""
+    date: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class LanguageEntryInput(ApiModel):
+    evidence_id: str | None = None
+    language: str
+    proficiency: str = ""
+
+
+class ProjectEntryInput(ApiModel):
+    evidence_id: str | None = None
+    name: str
+    summary: str = ""
+    url: str = ""
+    tags: list[str] = Field(default_factory=list)
+    highlights: list[ExperienceHighlightInput] = Field(default_factory=list)
+
+
+class MasterFactsUpdateRequest(ApiModel):
+    schema_version: Literal[1] = 1
+    summary_facts: list[SummaryFactInput] = Field(default_factory=list)
+    experience: list[ExperienceEntryInput] = Field(default_factory=list)
+    education: list[EducationEntryInput] = Field(default_factory=list)
+    skills: list[SkillGroupInput] = Field(default_factory=list)
+    certifications: list[CertificationEntryInput] = Field(default_factory=list)
+    languages: list[LanguageEntryInput] = Field(default_factory=list)
+    projects: list[ProjectEntryInput] = Field(default_factory=list)

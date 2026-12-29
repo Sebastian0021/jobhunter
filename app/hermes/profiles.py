@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import tempfile
@@ -103,6 +104,87 @@ def atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> N
 
 def _dump_yaml(data: dict[str, Any]) -> str:
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=False)
+
+
+_SECTION_ID_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("summary_facts", "SUMMARY"),
+    ("experience", "EXP"),
+    ("projects", "PROJ"),
+    ("education", "EDU"),
+    ("skills", "SKILL"),
+    ("certifications", "CERT"),
+    ("languages", "LANG"),
+)
+
+
+def _collect_existing_evidence_ids(data: dict[str, Any]) -> set[str]:
+    used: set[str] = set()
+    for section, _ in _SECTION_ID_PREFIXES:
+        items = data.get(section)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("evidence_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                used.add(raw_id.strip())
+            highlights = item.get("highlights")
+            if isinstance(highlights, list):
+                for hl in highlights:
+                    if not isinstance(hl, dict):
+                        continue
+                    hl_id = hl.get("evidence_id")
+                    if isinstance(hl_id, str) and hl_id.strip():
+                        used.add(hl_id.strip())
+    return used
+
+
+def _allocate_evidence_id(prefix: str, used: set[str], *, separator: str = "-") -> str:
+    idx = 1
+    while True:
+        candidate = (
+            f"{prefix}{separator}{idx}"
+            if prefix.startswith("EVIDENCE:")
+            else f"EVIDENCE:{prefix}{separator}{idx:02d}"
+        )
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        idx += 1
+
+
+def assign_missing_evidence_ids(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of a MasterFacts payload with unique auto-assigned evidence_ids."""
+    cloned: dict[str, Any] = copy.deepcopy(data)
+    used = _collect_existing_evidence_ids(cloned)
+
+    for section, prefix in _SECTION_ID_PREFIXES:
+        items = cloned.get(section)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("evidence_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                parent_id = raw_id.strip()
+                item["evidence_id"] = parent_id
+            else:
+                parent_id = _allocate_evidence_id(prefix, used)
+                item["evidence_id"] = parent_id
+
+            highlights = item.get("highlights")
+            if isinstance(highlights, list):
+                for hl in highlights:
+                    if not isinstance(hl, dict):
+                        continue
+                    hl_raw = hl.get("evidence_id")
+                    if isinstance(hl_raw, str) and hl_raw.strip():
+                        hl["evidence_id"] = hl_raw.strip()
+                    else:
+                        hl["evidence_id"] = _allocate_evidence_id(parent_id, used, separator="-H")
+    return cloned
 
 
 def save_master_facts_yaml(data: dict[str, Any], path: Path) -> MasterFacts:
