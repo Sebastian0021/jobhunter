@@ -7,6 +7,7 @@ schema_version: 1
 
 track_id: "example-track"
 display_name: ""
+purpose: "" # Propósito / orientación estratégica del perfil (guía scoring, tailoring y optimización)
 enabled: false
 is_default: false # true para marcar este perfil como principal del usuario
 cv_enabled: null # null hereda user.cv_enabled; true/false lo sobrescribe por perfil
@@ -32,9 +33,11 @@ availability: ""
 
 cv_settings:
   locale: ""
-  theme: "classic"
-  max_pages: 1
-  evidence_tags: []
+  theme: "classic" # classic | sb2nov | moderncv | engineeringresumes
+  max_pages: 1 # 1..5 (aplica verificación real y compactación automática si desborda)
+  default_language: "es" # es | en | both
+  underline_links: true # subraya links de redes y certificaciones en el PDF
+  evidence_tags: [] # tags de master_facts.yaml seleccionados para este perfil
 
 ingestors: []
 
