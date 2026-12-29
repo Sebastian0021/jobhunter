@@ -1,0 +1,734 @@
+"""Tests for Fase 8 Task 2: bilingual CVs, QA translation gate, and offline preview."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from rendercv.schema.models.rendercv_model import RenderCVModel
+
+from app.backend.cv_engine.qa_cv_gate import (
+    CvHallucinationError,
+    assert_tailored_cv_valid,
+    validate_tailored_cv,
+)
+from app.backend.cv_engine.rendercv_runner import (
+    build_rendercv_yaml_dict,
+    count_pdf_pages,
+    prepare_tailored_cv_for_job,
+    render_template_preview_pdf,
+)
+from app.backend.ingestors.base import compute_dedup_hash
+from app.backend.llm.hermes_client import HermesClient
+from app.backend.pipeline import run_ingestion_pipeline
+from app.shared.config import EnvSettings, RuntimeBundle, save_user_contact
+from app.shared.contracts import (
+    AppYamlConfig,
+    CertificationEntry,
+    CvSettings,
+    EducationEntry,
+    ExperienceEntry,
+    ExperienceHighlight,
+    FormAnswers,
+    HermesConfig,
+    JobOffer,
+    LanguageEntry,
+    MasterFacts,
+    ProjectEntry,
+    SkillGroup,
+    SocialNetworkEntry,
+    SummaryFact,
+    TailoredCertificationItem,
+    TailoredCvDraft,
+    TailoredEducationItem,
+    TailoredExperienceItem,
+    TailoredLanguageItem,
+    TailoredProjectItem,
+    TailoredSkillGroup,
+    TailoredTextClaim,
+    TrackProfile,
+    UserContactProfile,
+    UserProfile,
+)
+from app.shared.db import connect_db
+from app.tests.conftest import StaticTestIngestor
+
+
+def _make_spanish_track(*, max_pages: int = 1, underline_links: bool = True) -> TrackProfile:
+    return TrackProfile(
+        track_id="backend-cloud",
+        display_name="Backend & Cloud",
+        purpose="Posicionarme como desarrollador backend senior en equipos remotos de producto.",
+        enabled=True,
+        target_roles=["Desarrollador Backend", "Ingeniero de Software"],
+        required_keywords=["python", "sql"],
+        preferred_keywords=["fastapi", "docker"],
+        locations=["Remoto"],
+        cv_settings=CvSettings(
+            locale="es",
+            theme="classic",
+            max_pages=max_pages,
+            default_language="es",
+            underline_links=underline_links,
+            evidence_tags=["tech"],
+        ),
+        ingestors=["public-json-api"],
+        form_answers=FormAnswers(
+            introduction="Desarrollador backend con foco en APIs escalables.",
+            salary_note="A convenir según alcance.",
+            availability_note="Disponible en 15 días.",
+        ),
+    )
+
+
+def _make_spanish_facts() -> MasterFacts:
+    return MasterFacts(
+        summary_facts=[
+            SummaryFact(
+                evidence_id="EVIDENCE:SUM-01",
+                statement=(
+                    "Desarrollador backend especializado en Python y SQL "
+                    "con mejoras de 35% en latencia."
+                ),
+                tags=["tech"],
+            )
+        ],
+        experience=[
+            ExperienceEntry(
+                evidence_id="EVIDENCE:EXP-01",
+                organization="Norte Cloud S.A.",
+                role="Desarrollador Backend",
+                start_date="2022-03",
+                end_date="2025-01",
+                location="Remoto",
+                tags=["tech"],
+                highlights=[
+                    ExperienceHighlight(
+                        evidence_id="EVIDENCE:EXP-01-H1",
+                        text="Redujo la latencia p95 de APIs en 35% mediante índices SQL.",
+                        metrics=["35%", "p95"],
+                    )
+                ],
+            )
+        ],
+        projects=[
+            ProjectEntry(
+                evidence_id="EVIDENCE:PROJ-01",
+                name="LedgerSync",
+                summary="Servicio de conciliación contable para 10k eventos diarios.",
+                url="https://github.com/example/ledgersync",
+                tags=["tech"],
+                highlights=[
+                    ExperienceHighlight(
+                        evidence_id="EVIDENCE:PROJ-01-H1",
+                        text="Automatizó reportes diarios reduciendo errores manuales en 50%.",
+                        metrics=["50%"],
+                    )
+                ],
+            )
+        ],
+        education=[
+            EducationEntry(
+                evidence_id="EVIDENCE:EDU-01",
+                institution="Universidad Nacional de Ingeniería",
+                degree="Licenciatura",
+                area="Ciencias de la Computación",
+                start_date="2017-03",
+                end_date="2021-12",
+                tags=["tech"],
+            )
+        ],
+        skills=[
+            SkillGroup(
+                evidence_id="EVIDENCE:SKILL-01",
+                category="Lenguajes y Frameworks",
+                items=["Python", "FastAPI", "SQL", "Docker"],
+                tags=["tech"],
+            )
+        ],
+        certifications=[
+            CertificationEntry(
+                evidence_id="EVIDENCE:CERT-01",
+                name="Arquitecto Cloud Asociado",
+                issuer="AWS",
+                date="2024-06",
+                url="https://aws.amazon.com/verification/cert-123",
+                tags=["tech"],
+            )
+        ],
+        languages=[
+            LanguageEntry(
+                evidence_id="EVIDENCE:LANG-01",
+                language="Español",
+                proficiency="Nativo",
+            ),
+            LanguageEntry(
+                evidence_id="EVIDENCE:LANG-02",
+                language="Inglés",
+                proficiency="Avanzado C1",
+            ),
+        ],
+    )
+
+
+def _make_abundant_facts() -> MasterFacts:
+    """Create a dense MasterFacts that overflows 1 page at normal spacing and needs compaction."""
+    experiences = [
+        ExperienceEntry(
+            evidence_id=f"EVIDENCE:EXP-DENSE-{idx:02d}",
+            organization=f"Corporación Tecnológica {idx}",
+            role=f"Ingeniero Backend Senior {idx}",
+            start_date=f"20{17 + idx}-01",
+            end_date=f"20{18 + idx}-12",
+            location="Remoto",
+            tags=["tech"],
+            highlights=[
+                ExperienceHighlight(
+                    evidence_id=f"EVIDENCE:EXP-DENSE-{idx:02d}-H{h}",
+                    text=(
+                        f"Diseñó y operó microservicios críticos de ingesta y procesamiento "
+                        f"asincrónico reduciendo tiempos de respuesta en {15 + h * 5}% sobre "
+                        f"bases relacionales de alta concurrencia."
+                    ),
+                    metrics=[f"{15 + h * 5}%"],
+                )
+                for h in range(1, 4)
+            ],
+        )
+        for idx in range(1, 5)
+    ]
+    return MasterFacts(
+        summary_facts=[
+            SummaryFact(
+                evidence_id="EVIDENCE:SUM-DENSE-01",
+                statement=(
+                    "Ingeniero de software orientado a arquitectura backend resiliente, "
+                    "bases de datos SQL y automatización operativa con foco en rendimiento."
+                ),
+                tags=["tech"],
+            )
+        ],
+        experience=experiences,
+        projects=[
+            ProjectEntry(
+                evidence_id="EVIDENCE:PROJ-DENSE-01",
+                name="PipelineMonitor",
+                summary="Herramienta de observabilidad liviana para pipelines de datos.",
+                url="https://github.com/example/pipelinemonitor",
+                tags=["tech"],
+                highlights=[
+                    ExperienceHighlight(
+                        evidence_id="EVIDENCE:PROJ-DENSE-01-H1",
+                        text="Disminuyó tiempos de diagnóstico de incidentes en 40%.",
+                        metrics=["40%"],
+                    )
+                ],
+            )
+        ],
+        education=[
+            EducationEntry(
+                evidence_id="EVIDENCE:EDU-DENSE-01",
+                institution="Universidad Nacional de Ingeniería",
+                degree="Ingeniería",
+                area="Sistemas de Información",
+                start_date="2014-03",
+                end_date="2019-12",
+                tags=["tech"],
+            )
+        ],
+        skills=[
+            SkillGroup(
+                evidence_id="EVIDENCE:SKILL-DENSE-01",
+                category="Backend",
+                items=["Python", "FastAPI", "PostgreSQL", "SQLite", "Docker", "Linux"],
+                tags=["tech"],
+            )
+        ],
+        certifications=[
+            CertificationEntry(
+                evidence_id="EVIDENCE:CERT-DENSE-01",
+                name="Arquitecto Cloud Asociado",
+                issuer="AWS",
+                date="2024-06",
+                url="https://aws.amazon.com/verification/dense-123",
+                tags=["tech"],
+            )
+        ],
+        languages=[
+            LanguageEntry(
+                evidence_id="EVIDENCE:LANG-DENSE-01",
+                language="Español",
+                proficiency="Nativo",
+            ),
+            LanguageEntry(
+                evidence_id="EVIDENCE:LANG-DENSE-02",
+                language="Inglés",
+                proficiency="Profesional B2",
+            ),
+        ],
+    )
+
+
+def _make_offer() -> JobOffer:
+    return JobOffer(
+        source_id="public-json-api",
+        external_id="offer-f8-1",
+        dedup_hash=compute_dedup_hash(
+            "public-json-api",
+            "Senior Backend Engineer",
+            "Horizon Tech",
+            "https://example.org/offer-f8-1",
+        ),
+        title="Senior Backend Engineer",
+        company="Horizon Tech",
+        url="https://example.org/offer-f8-1",
+        work_mode="remote",
+        description_raw="Looking for a Python, FastAPI, SQL, and Docker backend engineer.",
+    )
+
+
+def _make_translated_english_draft(track: TrackProfile) -> TailoredCvDraft:
+    return TailoredCvDraft(
+        track_id=track.track_id,
+        headline="Backend Developer",
+        summary=[
+            TailoredTextClaim(
+                evidence_id="EVIDENCE:SUM-01",
+                text=(
+                    "Backend developer specialized in Python and SQL "
+                    "delivering 35% latency improvements."
+                ),
+            )
+        ],
+        experience=[
+            TailoredExperienceItem(
+                evidence_id="EVIDENCE:EXP-01",
+                organization="Norte Cloud S.A.",
+                role="Backend Developer",
+                start_date="2022-03",
+                end_date="2025-01",
+                location="Remote",
+                highlights=[
+                    TailoredTextClaim(
+                        evidence_id="EVIDENCE:EXP-01-H1",
+                        text="Cut API p95 latency by 35% through SQL indexing.",
+                    )
+                ],
+            )
+        ],
+        projects=[
+            TailoredProjectItem(
+                evidence_id="EVIDENCE:PROJ-01",
+                name="LedgerSync",
+                summary="Accounting reconciliation service handling 10k daily events.",
+                url="https://github.com/example/ledgersync",
+                highlights=[
+                    TailoredTextClaim(
+                        evidence_id="EVIDENCE:PROJ-01-H1",
+                        text="Automated daily reporting reducing manual errors by 50%.",
+                    )
+                ],
+            )
+        ],
+        education=[
+            TailoredEducationItem(
+                evidence_id="EVIDENCE:EDU-01",
+                institution="Universidad Nacional de Ingeniería",
+                degree="Bachelor of Science",
+                area="Computer Science",
+                start_date="2017-03",
+                end_date="2021-12",
+            )
+        ],
+        skills=[
+            TailoredSkillGroup(
+                evidence_id="EVIDENCE:SKILL-01",
+                category="Languages & Frameworks",
+                items=["Python", "FastAPI", "SQL"],
+            )
+        ],
+        certifications=[
+            TailoredCertificationItem(
+                evidence_id="EVIDENCE:CERT-01",
+                name="Cloud Architect Associate",
+                issuer="AWS",
+                date="2024-06",
+                url="https://aws.amazon.com/verification/cert-123",
+            )
+        ],
+        languages=[
+            TailoredLanguageItem(
+                evidence_id="EVIDENCE:LANG-01",
+                language="Spanish",
+                proficiency="Native",
+            ),
+            TailoredLanguageItem(
+                evidence_id="EVIDENCE:LANG-02",
+                language="English",
+                proficiency="Advanced C1",
+            ),
+        ],
+        form_answers={
+            "introduction": "Backend developer focused on scalable APIs.",
+            "availability_note": "Available in 15 days.",
+        },
+    )
+
+
+def test_hermes_tailor_prompt_includes_language_pages_purpose_and_excludes_contact_pii(
+    tmp_path: Path,
+) -> None:
+    env = EnvSettings(_env_file=None, JOBHUNTER_DATA_DIR=tmp_path, LLM_PROVIDER="hermes")
+    contact = UserContactProfile(
+        full_name="Lucía Privada",
+        email="lucia.privada@secret.example",
+        phone="+54-9-11-5555-8888",
+        location="Córdoba, Argentina",
+        website="https://luciaprivada.dev",
+        social_networks=[
+            SocialNetworkEntry(
+                network="LinkedIn",
+                url_or_handle="https://linkedin.com/in/lucia-privada-secret",
+            ),
+            SocialNetworkEntry(network="GitHub", url_or_handle="luciaprivada-gh"),
+        ],
+    )
+    save_user_contact(env, "lucia", contact)
+
+    track = _make_spanish_track(max_pages=2)
+    facts = _make_spanish_facts()
+    offer = _make_offer()
+    captured_prompts: list[str] = []
+    expected_draft = _make_translated_english_draft(track)
+
+    def fake_runner(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        captured_prompts.append(argv[8])
+        return subprocess.CompletedProcess(
+            args=argv,
+            returncode=0,
+            stdout=expected_draft.model_dump_json(),
+            stderr="",
+        )
+
+    client = HermesClient(config=HermesConfig(provider="hermes"), runner=fake_runner)
+    direct_prompt = client._build_skill_prompt(
+        "cv-tailor-rendercv",
+        offer,
+        track,
+        facts,
+        target_language="en",
+    )
+    client.tailor_cv(offer, track, facts, target_language="en")
+
+    assert len(captured_prompts) == 1
+    for prompt in (direct_prompt, captured_prompts[0]):
+        assert '"target_language": "en"' in prompt
+        assert '"max_pages": 2' in prompt
+        assert track.purpose in prompt
+        for secret in (
+            contact.full_name,
+            contact.email,
+            contact.phone,
+            contact.location,
+            contact.website,
+            "lucia-privada-secret",
+            "luciaprivada-gh",
+        ):
+            assert secret not in prompt
+
+    # Mock tailor propagates cert.url and accepts target_language
+    mock_client = HermesClient(config=HermesConfig(provider="mock"))
+    mock_draft = mock_client.tailor_cv(offer, track, facts, target_language="en")
+    assert mock_draft.certifications[0].url == "https://aws.amazon.com/verification/cert-123"
+
+
+def test_qa_gate_allow_translation_permits_valid_translation_and_blocks_mutations() -> None:
+    track = _make_spanish_track()
+    facts = _make_spanish_facts()
+    translated = _make_translated_english_draft(track)
+
+    # Strict mode rejects translated role/degree/cert.name/proficiency
+    strict_report = validate_tailored_cv(translated, facts, track, allow_translation=False)
+    assert strict_report.passed is False
+    assert any(v.code == "IMMUTABLE_FIELD_MUTATED" for v in strict_report.violations)
+
+    # Translation-aware mode approves translated role/degree/area/proficiency/cert/category
+    trans_report = validate_tailored_cv(translated, facts, track, allow_translation=True)
+    assert trans_report.passed is True
+    assert trans_report.violations == []
+    assert_tailored_cv_valid(translated, facts, track, allow_translation=True)
+
+
+@pytest.mark.parametrize(
+    ("mutator_name", "expected_code"),
+    [
+        ("evidence_id", "UNKNOWN_EVIDENCE_ID"),
+        ("organization", "IMMUTABLE_FIELD_MUTATED"),
+        ("institution", "IMMUTABLE_FIELD_MUTATED"),
+        ("start_date", "IMMUTABLE_FIELD_MUTATED"),
+        ("end_date", "IMMUTABLE_FIELD_MUTATED"),
+        ("cert_url", "IMMUTABLE_FIELD_MUTATED"),
+        ("cert_issuer", "IMMUTABLE_FIELD_MUTATED"),
+        ("cert_date", "IMMUTABLE_FIELD_MUTATED"),
+        ("unauthorized_skill", "UNAUTHORIZED_SKILL"),
+        ("hallucinated_metric_99", "HALLUCINATED_METRIC"),
+    ],
+)
+def test_qa_gate_allow_translation_rejects_immutable_mutations_and_hallucinations(
+    mutator_name: str,
+    expected_code: str,
+) -> None:
+    track = _make_spanish_track()
+    facts = _make_spanish_facts()
+    draft = _make_translated_english_draft(track)
+
+    if mutator_name == "evidence_id":
+        draft.experience[0].evidence_id = "EVIDENCE:EXP-FAKE-99"
+    elif mutator_name == "organization":
+        draft.experience[0].organization = "North Cloud Inc."
+    elif mutator_name == "institution":
+        draft.education[0].institution = "MIT"
+    elif mutator_name == "start_date":
+        draft.experience[0].start_date = "2019-01"
+    elif mutator_name == "end_date":
+        draft.experience[0].end_date = "present"
+    elif mutator_name == "cert_url":
+        draft.certifications[0].url = "https://evil.example/fake-cert"
+    elif mutator_name == "cert_issuer":
+        draft.certifications[0].issuer = "Google Cloud"
+    elif mutator_name == "cert_date":
+        draft.certifications[0].date = "2025-01"
+    elif mutator_name == "unauthorized_skill":
+        draft.skills[0].items.append("Kubernetes")
+    elif mutator_name == "hallucinated_metric_99":
+        draft.experience[0].highlights[0].text = "Cut API p95 latency by 99% through SQL indexing."
+
+    with pytest.raises(CvHallucinationError) as exc_info:
+        assert_tailored_cv_valid(draft, facts, track, allow_translation=True)
+    assert any(v.code == expected_code for v in exc_info.value.violations)
+
+
+def test_build_rendercv_yaml_dict_links_cert_url_underline_and_social_networks() -> None:
+    track = _make_spanish_track(underline_links=True)
+    facts = _make_spanish_facts()
+    draft = HermesClient(config=HermesConfig(provider="mock")).tailor_cv(
+        _make_offer(), track, facts, target_language="es"
+    )
+    contact = UserContactProfile(
+        full_name="Lucía Gómez",
+        email="lucia@example.org",
+        location="Remoto",
+        website="https://luciagomez.dev",
+        social_networks=[
+            SocialNetworkEntry(
+                network="LinkedIn",
+                url_or_handle="https://www.linkedin.com/in/lucia-gomez/",
+            ),
+            SocialNetworkEntry(network="GitHub", url_or_handle="https://github.com/luciagomez"),
+            SocialNetworkEntry(
+                network="Portfolio",
+                url_or_handle="https://portfolio.luciagomez.dev",
+            ),
+        ],
+    )
+
+    yaml_dict = build_rendercv_yaml_dict(
+        draft,
+        track,
+        target_language="es",
+        contact=contact,
+    )
+
+    # Validates cleanly against RenderCV v2 schema (including custom network Portfolio)
+    validated = RenderCVModel.model_validate(yaml_dict)
+    assert validated.design.links.underline is True
+    assert yaml_dict["design"]["links"]["underline"] is True
+
+    # Certification with URL rendered as Markdown link [Nombre](url)
+    cert_bullets = [
+        item["bullet"]
+        for sec_entries in yaml_dict["cv"]["sections"].values()
+        if isinstance(sec_entries, list)
+        for item in sec_entries
+        if isinstance(item, dict) and "bullet" in item
+    ]
+    assert any(
+        "[Arquitecto Cloud Asociado](https://aws.amazon.com/verification/cert-123)" in b
+        for b in cert_bullets
+    )
+
+    # Recognized social networks normalized + custom network routed to custom_connections
+    socials = yaml_dict["cv"].get("social_networks", [])
+    assert {"network": "LinkedIn", "username": "lucia-gomez"} in socials
+    assert {"network": "GitHub", "username": "luciagomez"} in socials
+    customs = yaml_dict["cv"].get("custom_connections", [])
+    assert any(
+        c["placeholder"] == "Portfolio" and c["url"] == "https://portfolio.luciagomez.dev"
+        for c in customs
+    )
+
+    # Respects underline_links=False as well
+    track_no_underline = _make_spanish_track(underline_links=False)
+    yaml_no_underline = build_rendercv_yaml_dict(draft, track_no_underline, target_language="en")
+    assert yaml_no_underline["design"]["links"]["underline"] is False
+
+
+def test_render_template_preview_pdf_offline_zero_ai_and_enforces_one_page_compaction(
+    tmp_path: Path,
+) -> None:
+    abundant_facts = _make_abundant_facts()
+    track_1p = _make_spanish_track(max_pages=1, underline_links=True)
+    track_2p = _make_spanish_track(max_pages=2, underline_links=True)
+    env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=tmp_path,
+        JOBHUNTER_DB_PATH=tmp_path / "jobs.sqlite",
+        LLM_PROVIDER="hermes",
+        HERMES_BIN="nonexistent-hermes-binary-must-not-be-called",
+    )
+    user = UserProfile(user_id="lucia", display_name="Lucía")
+    contact = UserContactProfile(
+        full_name="Lucía Gómez",
+        email="lucia@example.org",
+        phone="+1-415-555-2671",
+        location="Remoto",
+        website="https://luciagomez.dev",
+        social_networks=[
+            SocialNetworkEntry(network="LinkedIn", url_or_handle="https://linkedin.com/in/lucia-g"),
+            SocialNetworkEntry(network="Portfolio", url_or_handle="https://portfolio.lucia.dev"),
+        ],
+    )
+    bundle_2p = RuntimeBundle(
+        env=env,
+        config=AppYamlConfig(hermes=HermesConfig(provider="hermes")),
+        master_facts=abundant_facts,
+        tracks={track_2p.track_id: track_2p},
+        user=user,
+    )
+    pdf_2p = tmp_path / "preview_2p.pdf"
+    art_2p = render_template_preview_pdf(
+        bundle_2p,
+        track_id=track_2p.track_id,
+        output_pdf_path=pdf_2p,
+        language="es",
+        contact=contact,
+    )
+    assert pdf_2p.is_file()
+    assert pdf_2p.read_bytes()[:5] == b"%PDF-"
+    assert count_pdf_pages(pdf_2p) >= 2
+    assert art_2p.page_count == count_pdf_pages(pdf_2p)
+
+    # Now with max_pages=1, compaction must bring the same abundant CV down to <= 1 page
+    bundle_1p = RuntimeBundle(
+        env=env,
+        config=AppYamlConfig(hermes=HermesConfig(provider="hermes")),
+        master_facts=abundant_facts,
+        tracks={track_1p.track_id: track_1p},
+        user=user,
+    )
+    pdf_1p = tmp_path / "preview_1p.pdf"
+    art_1p = render_template_preview_pdf(
+        bundle_1p,
+        track_id=track_1p.track_id,
+        output_pdf_path=pdf_1p,
+        language="es",
+        contact=contact,
+    )
+    assert pdf_1p.is_file()
+    assert pdf_1p.read_bytes()[:5] == b"%PDF-"
+    assert count_pdf_pages(pdf_1p) <= 1
+    assert art_1p.page_count <= 1
+
+
+def test_prepare_tailored_cv_for_job_both_languages_generates_es_and_en_pdfs_and_persists_variants(
+    tmp_path: Path,
+) -> None:
+    track = _make_spanish_track(max_pages=1)
+    facts = _make_spanish_facts()
+    db_path = tmp_path / "jobs.sqlite"
+    env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=tmp_path,
+        JOBHUNTER_DB_PATH=db_path,
+        LLM_PROVIDER="hermes",
+    )
+    user = UserProfile(user_id="lucia", display_name="Lucía")
+    contact = UserContactProfile(
+        full_name="Lucía Gómez",
+        email="lucia@example.org",
+        location="Remoto",
+        social_networks=[
+            SocialNetworkEntry(network="GitHub", url_or_handle="luciagomez"),
+        ],
+    )
+    save_user_contact(env, user.user_id, contact)
+
+    bundle = RuntimeBundle(
+        env=env,
+        config=AppYamlConfig(hermes=HermesConfig(provider="hermes", model_provider="opencode-go")),
+        master_facts=facts,
+        tracks={track.track_id: track},
+        user=user,
+        user_dir=tmp_path / "users" / user.user_id,
+    )
+    offer = _make_offer()
+    run_ingestion_pipeline(
+        bundle,
+        dry_run=False,
+        ingestors=[StaticTestIngestor("public-json-api", [offer])],
+    )
+
+    spanish_draft = HermesClient(config=HermesConfig(provider="mock")).tailor_cv(
+        offer, track, facts, target_language="es"
+    )
+    english_draft = _make_translated_english_draft(track)
+    requested_langs: list[str] = []
+
+    def bilingual_hermes_runner(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        prompt = argv[8]
+        assert "lucia@example.org" not in prompt
+        assert "Lucía Gómez" not in prompt
+        if '"target_language": "en"' in prompt:
+            requested_langs.append("en")
+            out = english_draft.model_dump_json()
+        else:
+            requested_langs.append("es")
+            out = spanish_draft.model_dump_json()
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout=out, stderr="")
+
+    hermes_client = HermesClient.from_bundle(bundle, runner=bilingual_hermes_runner)
+    prepared = prepare_tailored_cv_for_job(
+        bundle,
+        job_id=1,
+        track_id=track.track_id,
+        language="both",
+        client=hermes_client,
+    )
+
+    assert requested_langs == ["es", "en"]
+    assert set(prepared.variants.keys()) == {"es", "en"}
+    es_pdf = prepared.variants["es"].pdf_path
+    en_pdf = prepared.variants["en"].pdf_path
+    assert es_pdf.name.endswith("_es.pdf")
+    assert en_pdf.name.endswith("_en.pdf")
+    assert es_pdf.is_file() and es_pdf.read_bytes()[:5] == b"%PDF-"
+    assert en_pdf.is_file() and en_pdf.read_bytes()[:5] == b"%PDF-"
+    assert prepared.variants["es"].page_count <= 1
+    assert prepared.variants["en"].page_count <= 1
+
+    conn = connect_db(db_path)
+    try:
+        row = conn.execute(
+            "SELECT status, cv_pdf_path, cv_variants_json FROM applications "
+            "WHERE user_id = ? AND job_id = 1 AND track_id = ?;",
+            (user.user_id, track.track_id),
+        ).fetchone()
+        assert row is not None
+        assert row["status"] == "prepared"
+        assert row["cv_pdf_path"] == str(prepared.pdf_path)
+        variants_saved = json.loads(row["cv_variants_json"])
+        assert variants_saved == {"es": str(es_pdf), "en": str(en_pdf)}
+    finally:
+        conn.close()

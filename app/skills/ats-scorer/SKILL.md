@@ -16,7 +16,7 @@ Recibirás tres bloques sin PII:
 ## Reglas No Negociables
 
 1. **Cero Alucinación:** evalúa únicamente contra capacidades presentes en `master_facts` (filtrando por `track_profile.cv_settings.evidence_tags` si esa lista no está vacía). Jamás asumas experiencia o herramientas que no figuren con un `evidence_id`.
-2. **Cero Hardcoding / Multi-Perfil (`1..N`):** no apliques sesgos de una industria fija; respeta los `target_roles`, `required_keywords`, `preferred_keywords`, `dealbreakers`, `work_modes`, `locations`, `salary_expectation` y `lexical_scoring` declarados en `track_profile`.
+2. **Cero Hardcoding / Multi-Perfil (`1..N`) y Propósito Estratégico (`track_profile.purpose`):** no apliques sesgos de una industria fija; respeta los `purpose`, `target_roles`, `required_keywords`, `preferred_keywords`, `dealbreakers`, `work_modes`, `locations`, `salary_expectation` y `lexical_scoring` declarados en `track_profile`. Si `track_profile.purpose` está definido, úsalo como criterio estratégico para juzgar el encaje real del perfil (ej. perfil profesional principal vs perfil puente o nicho) y reflejarlo en `rationale`, sin anular `dealbreakers` ni inventar experiencia.
 3. **Alineación con Pesos Explícitos (`lexical_scoring.keyword_weights`):**
    - Si `track_profile.lexical_scoring.keyword_weights` contiene términos ponderados, respeta esas prioridades explícitas del propietario al evaluar el encaje:
      - **Pesos positivos altos (`>= +5`):** criterios prioritarios con mayor peso en la calificación final.

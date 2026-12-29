@@ -254,6 +254,8 @@ def _mock_tailor_cv(
     offer: JobOffer,
     track: TrackProfile,
     scoped_facts: MasterFacts,
+    *,
+    target_language: Literal["es", "en"] = "es",
 ) -> TailoredCvDraft:
     headline = ""
     if track.target_roles:
@@ -265,6 +267,8 @@ def _mock_tailor_cv(
             headline = track.target_roles[0].strip()
     elif scoped_facts.experience:
         headline = scoped_facts.experience[0].role
+    else:
+        headline = "Perfil Profesional" if target_language == "es" else "Professional Profile"
 
     form_answers = {
         key: val
@@ -336,6 +340,7 @@ def _mock_tailor_cv(
                 name=cert.name,
                 issuer=cert.issuer,
                 date=cert.date,
+                url=cert.url,
             )
             for cert in scoped_facts.certifications
         ],
@@ -470,13 +475,23 @@ class HermesClient:
         offer: JobOffer,
         track: TrackProfile,
         scoped_facts: MasterFacts,
+        *,
+        target_language: Literal["es", "en"] | None = None,
     ) -> str:
         skill_instructions = load_production_skill(skill_slug, self.skills_dir)
-        context_payload = {
+        context_payload: dict[str, Any] = {
             "job_offer": offer.model_dump(mode="json", exclude={"raw_payload"}),
             "track_profile": track.model_dump(mode="json"),
             "master_facts": scoped_facts.model_dump(mode="json"),
         }
+        if target_language is not None or skill_slug == "cv-tailor-rendercv":
+            resolved_lang: Literal["es", "en"] = (
+                target_language
+                if target_language is not None
+                else ("en" if track.cv_settings.default_language == "en" else "es")
+            )
+            context_payload["target_language"] = resolved_lang
+            context_payload["max_pages"] = track.cv_settings.max_pages
         serialized = json.dumps(context_payload, ensure_ascii=False, indent=2)
         return (
             f"{skill_instructions}\n\n"
@@ -516,6 +531,7 @@ class HermesClient:
         track: TrackProfile,
         master_facts: MasterFacts,
         *,
+        target_language: Literal["es", "en"] = "es",
         respect_exclusion_windows: bool = False,
         now_utc: datetime | None = None,
     ) -> TailoredCvDraft:
@@ -526,9 +542,20 @@ class HermesClient:
         )
         scoped_facts = filter_facts_for_track(master_facts, track)
         if self.effective_provider == "mock":
-            return _mock_tailor_cv(offer, track, scoped_facts)
+            return _mock_tailor_cv(
+                offer,
+                track,
+                scoped_facts,
+                target_language=target_language,
+            )
 
-        prompt = self._build_skill_prompt("cv-tailor-rendercv", offer, track, scoped_facts)
+        prompt = self._build_skill_prompt(
+            "cv-tailor-rendercv",
+            offer,
+            track,
+            scoped_facts,
+            target_language=target_language,
+        )
         raw_result = self.run_json_task(
             ModelTaskRole.TAILORING,
             prompt,
