@@ -124,7 +124,7 @@ class SalaryExpectation(StrictModel):
 
 class CvSettings(StrictModel):
     locale: str = ""
-    theme: str = "classic"
+    theme: str = "engineeringresumes"
     max_pages: int = Field(default=1, ge=1, le=5)
     default_language: CvLanguageOption = "es"
     underline_links: bool = True
