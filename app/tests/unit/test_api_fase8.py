@@ -487,6 +487,18 @@ def test_user_contact_get_and_put_persists_0600_without_touching_master_facts(
     assert client.get("/api/users/ghost-user/contact").status_code == 404
     assert client.put("/api/users/ghost-user/contact", json=payload).status_code == 404
 
+    # Invalid email returns HTTP 422 with clear Spanish message
+    bad_email_payload = {**payload, "email": "invalido"}
+    bad_res = client.put("/api/users/user-alpha/contact", json=bad_email_payload)
+    assert bad_res.status_code == 422
+    assert "correo" in bad_res.json()["detail"].lower()
+
+    # Blank email remains allowed
+    blank_email_payload = {**payload, "email": ""}
+    blank_res = client.put("/api/users/user-alpha/contact", json=blank_email_payload)
+    assert blank_res.status_code == 200
+    assert blank_res.json()["email"] == ""
+
 
 def test_track_cv_preview_pdf_returns_pdf_without_calling_hermes(tmp_path: Path) -> None:
     env = _build_fase8_workspace(tmp_path)

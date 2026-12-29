@@ -140,7 +140,7 @@ def test_save_and_load_user_contact_with_0600_perms_and_env_fallback(
         full_name="Alice Contact",
         email="alice.local@example.test",
         phone="+54 9 11 2233-4455",
-        location="Cordoba, Argentina",
+        location="City, Country",
         website="https://alice.example.test",
         social_networks=[
             SocialNetworkEntry(network="LinkedIn", url_or_handle="https://linkedin.com/in/alice"),
@@ -159,7 +159,7 @@ def test_save_and_load_user_contact_with_0600_perms_and_env_fallback(
     assert loaded_pii.candidate_full_name == "Alice Contact"
     assert loaded_pii.candidate_email == "alice.local@example.test"
     assert loaded_pii.candidate_phone == "+54 9 11 2233-4455"
-    assert loaded_pii.candidate_location == "Cordoba, Argentina"
+    assert loaded_pii.candidate_location == "City, Country"
     assert loaded_pii.candidate_website == "https://alice.example.test"
     assert loaded_pii.candidate_linkedin_url == "https://linkedin.com/in/alice"
     assert loaded_pii.social_networks == [
@@ -190,8 +190,8 @@ def test_contact_yaml_never_leaks_into_user_bundle_or_hermes_env(tmp_path: Path)
     save_user_profile_yaml(
         {
             "schema_version": 1,
-            "user_id": "seba",
-            "display_name": "Seba",
+            "user_id": "candidate-a",
+            "display_name": "Candidate A",
             "cv_enabled": True,
         },
         users_dir,
@@ -208,7 +208,7 @@ def test_contact_yaml_never_leaks_into_user_bundle_or_hermes_env(tmp_path: Path)
     secret_phone = "+54 9 351 999-8877"
     save_user_contact(
         env,
-        "seba",
+        "candidate-a",
         UserContactProfile(
             full_name="Private Name",
             email=secret_email,
@@ -217,7 +217,7 @@ def test_contact_yaml_never_leaks_into_user_bundle_or_hermes_env(tmp_path: Path)
         ),
     )
 
-    bundle = load_user_bundle(env, user_id="seba")
+    bundle = load_user_bundle(env, user_id="candidate-a")
     dumped_facts = bundle.master_facts.model_dump_json()
     dumped_user = bundle.user.model_dump_json()
     assert secret_email not in dumped_facts
@@ -229,13 +229,13 @@ def test_contact_yaml_never_leaks_into_user_bundle_or_hermes_env(tmp_path: Path)
         {
             "PATH": "/usr/bin",
             "CANDIDATE_EMAIL": secret_email,
-            "USER_SEBA_CANDIDATE_PHONE": secret_phone,
-            "USER_SEBA_CANDIDATE_LINKEDIN_URL": "https://linkedin.com/in/private",
+            "USER_CANDIDATE_A_CANDIDATE_PHONE": secret_phone,
+            "USER_CANDIDATE_A_CANDIDATE_LINKEDIN_URL": "https://linkedin.com/in/private",
         }
     )
     assert "CANDIDATE_EMAIL" not in sanitized_env
-    assert "USER_SEBA_CANDIDATE_PHONE" not in sanitized_env
-    assert "USER_SEBA_CANDIDATE_LINKEDIN_URL" not in sanitized_env
+    assert "USER_CANDIDATE_A_CANDIDATE_PHONE" not in sanitized_env
+    assert "USER_CANDIDATE_A_CANDIDATE_LINKEDIN_URL" not in sanitized_env
     assert sanitized_env["PATH"] == "/usr/bin"
 
 

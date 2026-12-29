@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1236,12 +1237,20 @@ def get_user_contact(bundle: RuntimeBundle) -> UserContactProfile:
     return load_user_contact(bundle.env, bundle.user.user_id)
 
 
+_BASIC_EMAIL_RE = re.compile(r"^[^\s@]+@(?:[^\s@.]+\.)+[^\s@.]{2,}$")
+
+
 def update_user_contact(
     bundle: RuntimeBundle,
     *,
     contact: UserContactProfile,
 ) -> UserContactProfile:
     """Persist local-only contact/PII profile to contact.yaml (0o600) without touching facts."""
+    cleaned_email = contact.email.strip()
+    if cleaned_email and not _BASIC_EMAIL_RE.match(cleaned_email):
+        msg = "El correo electrónico ingresado no tiene un formato válido (ej. nombre@dominio.com)."
+        raise ValueError(msg)
+
     cleaned_socials = [
         SocialNetworkEntry(
             network=entry.network.strip(),
@@ -1253,7 +1262,7 @@ def update_user_contact(
     cleaned = UserContactProfile(
         schema_version=1,
         full_name=contact.full_name.strip(),
-        email=contact.email.strip(),
+        email=cleaned_email,
         phone=contact.phone.strip(),
         location=contact.location.strip(),
         website=contact.website.strip(),
