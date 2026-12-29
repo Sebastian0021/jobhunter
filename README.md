@@ -1,14 +1,24 @@
 # job-hunter
 
-Plataforma personal *self-hosted* y *human-in-the-loop* para búsqueda de empleo multi-portal con **motor híbrido en 2 etapas** (ingesta + ranking léxico ponderado \$0 con desglose transparente + enriquecimiento lazy de descripciones + evaluación IA prioritaria), tailoring de CVs anti-alucinación con RenderCV v2 y seguimiento de postulaciones para **1 a N perfiles profesionales dinámicos**.
+Plataforma personal *self-hosted* y *human-in-the-loop* para búsqueda de empleo multi-portal y **multi-usuario (`0..N`)** con **formato único oficial YAML**, ranking léxico ponderado \$0 con desglose transparente, limpieza automática por fecha de publicación protegiendo el historial Kanban, búsqueda en vivo con logs **SSE**, editor visual **Mi Carrera** y tailoring de CVs anti-alucinación opcional con RenderCV v2.
 
-> **Cero hardcoding:** el sistema arranca completamente en blanco (`0` perfiles). Toda configuración de país, idioma, moneda, portales y perfiles vive en `data/` y `.env` (excluidos de Git), creada dinámicamente por el usuario (vía Telegram con Hermes o editando YAML desde `app/examples/`).
+> **Cero hardcoding:** el sistema arranca completamente en blanco (`0` usuarios y `0` perfiles). Toda configuración de país, idioma, moneda, portales, usuarios y perfiles vive exclusivamente en `data/` y `.env` (excluidos de Git), creada dinámicamente por cada usuario desde Telegram con Hermes o editando YAML desde `app/examples/`.
 
-## Motor de búsqueda híbrido y editor de Palabras y Pesos
+## Arquitectura multi-usuario y ciclo de vida (YAML único)
 
-- **Conectores configurables:** `computrabajo` (`httpx` + `BeautifulSoup`), `indeed_cffi` (`curl_cffi` con suplantación TLS real), `linkedin_guest` (endpoint guest público de solo lectura, sin login, cookies ni *auto-apply*), `aeok` (bolsas HTML tabulares), además de `json_api`, `jobspy`, `apify` e `imap_eml`.
-- **Sistema unificado de pesos (`keyword_weights`):** un único mapa de pesos (`-20..+20`) compartido entre el motor léxico (\$0), el evaluador IA (`ats-scorer`) y el Dashboard Web, sin pisar jamás las evaluaciones IA ya calculadas.
-- **Dashboard Web con transparencia total:** muestra por cada oferta el desglose exacto de términos que sumaron o restaron puntaje e incluye la pestaña **Palabras y Pesos** (`GET/PUT /api/tracks/{track_id}/scoring`) para editar prioridades, penalizaciones, `dealbreakers` y `search_queries` y recalcular ofertas al instante.
+- **Jerarquía en disco (`data/users/<user_id>/`):** cada persona tiene `user.yaml` (`cv_enabled`, `default_max_active_days`, `display_name`), `master_facts.yaml` (banco verificable de carrera, cero PII) y `tracks/<slug>.yaml` (`0..N` perfiles de búsqueda con `is_default`, `enabled`, `experience_level`, `max_years_experience`, `max_active_days` e `ingestors`).
+- **Una sola base SQLite WAL (`data/jobs.sqlite`):** comparte `jobs` para no duplicar scraping y aísla estrictamente `users`, `tracks`, `job_matches`, `applications` y `permanent_rejects` por `user_id` (`003_users.sql`).
+- **PII aislada por usuario en `.env`:** variables `USER_<USER_ID>_CANDIDATE_*` (con fallback a `CANDIDATE_*`), usadas únicamente por CLI al compilar PDFs con RenderCV offline. Nunca entran en YAML, API ni prompts a LLMs.
+- **Conectores activos:** `computrabajo` (`httpx` + `BeautifulSoup`), `indeed_cffi` (`curl_cffi` con suplantación TLS real), `linkedin_guest` (HTML guest público solo lectura: exige `/jobs/view/<id>`, descarta `/company/`, aplica filtro temporal `f_TPR` y fallback JSON-LD), `aeok` (bolsas HTML tabulares con detección de email de contacto), además de `json_api`, `jobspy` y `apify`. `imap_eml` queda retirado del flujo operativo por defecto.
+- **Ciclo de vida real de ofertas:** `clean_expired_jobs` evalúa `COALESCE(published_at, ingested_at)` contra `max_active_days`, purga ofertas vencidas ignoradas y **protege siempre el historial Kanban** (`shortlisted`, `prepared`, `applied`, `replied`, `interview`, `offer`, `archived`). Los rechazos definitivos se guardan en `permanent_rejects` por usuario para no reaparecer.
+
+## Dashboard Web operativo
+
+- **Pantalla *"¿Quién sos?"*:** selector de usuario sin contraseña pensado para red privada/HomeLab (persistido en `localStorage`) + tarjeta *"+ Nuevo usuario"* indicando iniciar onboarding con Hermes.
+- **Búsqueda en vivo (SSE):** botón **Buscar ofertas** (todos los portales o uno puntual) con lock anti-corridas simultáneas (`409`), barra de progreso y consola de logs en tiempo real (`POST /api/users/{user_id}/ingest/run` + `GET /api/users/{user_id}/ingest/stream`).
+- **Flujo diario de ofertas:** panel derecho fijo (`sticky`), filtros por texto/portal/antigüedad/puntaje mínimo, alta rápida de **oferta manual**, botón **Rechazar definitivamente**, copia de email de contacto (AEOK) y acciones de CV/IA secundarias condicionadas a `cv_enabled`.
+- **Filtros y Pesos (self-service):** switches de usuario (`cv_enabled`, `default_max_active_days`), perfil (`enabled`, `is_default`, portales activos), reglas de experiencia/años, `max_active_days`, botón **Limpiar vencidas**, `dealbreakers`, `search_queries` y mapa `keyword_weights` (`-20..+20`) en **Palabras y Pesos** con recálculo instantáneo.
+- **Mi Carrera:** pestaña visual e interactiva (`GET/PUT /api/users/{user_id}/master-facts`) para crear, editar y quitar resúmenes, experiencias, proyectos, educación, certificaciones, idiomas y skills con asignación automática de `evidence_id` y bloqueo anti-PII.
 
 ## Instalación autónoma en 1 prompt (Hermes Agent)
 
@@ -16,7 +26,7 @@ Si usás **Hermes Agent** con suscripción **OpenCode Go (`opencode-go`)**, solo
 
 > *"Hermes, instalá `<URL-de-este-repo>` siguiendo `INSTALL_AGENT.md`."*
 
-Hermes clonará el proyecto, inicializará los entornos aislados, registrará las 4 skills en `~/.hermes/skills/`, configurará los crons y te pedirá únicamente las claves faltantes antes de iniciar el onboarding de tus perfiles por Telegram.
+Hermes clonará el proyecto, inicializará los entornos aislados, registrará las 4 skills automáticas en `~/.hermes/skills/` (más la 5ª skill `job-hunter-ops` en `app/skills/` para perfiles bloqueados de usuarios finales), configurará los crons y te pedirá únicamente las claves faltantes antes de iniciar el onboarding de tus usuarios y perfiles por Telegram.
 
 ## Estructura del producto
 
@@ -27,15 +37,15 @@ Hermes clonará el proyecto, inicializará los entornos aislados, registrará la
 ├── docker-compose.yml   # Stack self-hosted: job-hunter + Uptime Kuma v2
 ├── .dockerignore        # Exclusión estricta de data/, .env, caches y harness local
 ├── app/
-│   ├── shared/          # Contratos, cargador de configuración, SQLite WAL y backups online
-│   ├── backend/         # Conectores, prefiltro $0, pipeline, observabilidad, router IA, CV y API
+│   ├── shared/          # Contratos, config multi-usuario YAML, SQLite WAL (001..003) y backups
+│   ├── backend/         # Conectores, prefiltro $0, ciclo de vida, SSE runner, IA, CV y API
 │   ├── frontend/        # Dashboard web (Vite + React + TypeScript + Tailwind + shadcn/ui)
-│   ├── skills/          # 4 skills de producción de job-hunter para Hermes (opencode-go)
-│   ├── hermes/          # CLI unificada, guard Telegram, digest, Career Optimizer y manifiestos
-│   ├── examples/        # Plantillas genéricas vacías (config.yaml, master_facts, track)
-│   └── tests/           # Tests automatizados (unit, smoke, fixtures de prueba, canaries)
+│   ├── skills/          # 5 skills oficiales de job-hunter para Hermes (opencode-go)
+│   ├── hermes/          # CLI multi-usuario, guard Telegram, digest, Optimizer y manifiestos
+│   ├── examples/        # Plantillas YAML genéricas (config.yaml, user.yaml, master_facts, track)
+│   └── tests/           # Tests automatizados (unit, smoke, fixtures, canaries)
 ├── scripts/             # init.sh, bootstrap-hermes.sh, backup-db.sh, check.sh, hooks y OpenAPI
-├── .env.example         # Plantilla de variables de entorno (incluye PII solo por CLI)
+├── .env.example         # Plantilla de variables de entorno (PII por usuario solo por CLI)
 └── pyproject.toml       # Entorno Python aislado (.venv/ vía uv)
 ```
 
@@ -54,16 +64,17 @@ Para levantar el Dashboard Web + API local (sirve la SPA compilada en `app/front
 uv run uvicorn app.backend.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Para ejecutar la ingesta en modo prueba sin escribir en la base de datos:
+Comandos frecuentes de la CLI multi-usuario:
 
 ```bash
-uv run python -m app.hermes.cli ingest --dry-run
-```
-
-Para recalcular los puntajes léxicos (`lexical_score` y desglose) de ofertas ya guardadas sin tocar evaluaciones IA:
-
-```bash
-uv run python -m app.hermes.cli recalculate-scores
+uv run python -m app.hermes.cli user list
+uv run python -m app.hermes.cli user create --user-id <id> --display-name "<Nombre>"
+uv run python -m app.hermes.cli ingest --user <id> --dry-run
+uv run python -m app.hermes.cli ingest --user <id> --ingestor linkedin
+uv run python -m app.hermes.cli clean --user <id>
+uv run python -m app.hermes.cli top --user <id>
+uv run python -m app.hermes.cli stats --user <id>
+uv run python -m app.hermes.cli recalculate-scores --user <id>
 ```
 
 ## Despliegue con Docker Compose, Observabilidad y Backups

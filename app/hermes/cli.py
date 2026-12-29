@@ -47,7 +47,7 @@ from app.hermes.profiles import (
     update_env_vars,
 )
 from app.shared.backup import BackupIntegrityError, backup_sqlite_db
-from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle, load_user_bundle
+from app.shared.config import EnvSettings, RuntimeBundle, load_pii_for_user, load_user_bundle
 from app.shared.contracts import ApplicationStatus
 from app.shared.db import init_db
 
@@ -626,7 +626,7 @@ def _cmd_gateway_config(bundle: RuntimeBundle) -> int:
 
 
 def _cmd_check_setup(args: argparse.Namespace, env: EnvSettings, bundle: RuntimeBundle) -> int:
-    pii = PiiSettings(_env_file=args.env_file) if args.env_file is not None else PiiSettings()
+    pii = load_pii_for_user(bundle.user.user_id, env_file=args.env_file)
     status = inspect_setup_status(
         env,
         pii,

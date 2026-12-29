@@ -105,10 +105,7 @@ export function OfferDossier({
     [detail, trackId]
   )
 
-  const cvEnabled =
-    user.cv_enabled !== false &&
-    activeTrack?.cv_enabled !== false &&
-    (activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled)
+  const cvEnabled = activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled
 
   const [scoring, setScoring] = React.useState(false)
   const [preparing, setPreparing] = React.useState(false)

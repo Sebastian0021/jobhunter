@@ -67,6 +67,9 @@ def test_sanitized_subprocess_env_preserves_opencode_go_key_and_strips_pii() -> 
         "CANDIDATE_FULL_NAME": "Secret Name",
         "CANDIDATE_EMAIL": "secret@example.org",
         "CANDIDATE_PHONE": "+1-415-555-2671",
+        "USER_ALICE_CANDIDATE_EMAIL": "alice@example.org",
+        "USER_BOB_CANDIDATE_FULL_NAME": "Bob Secret",
+        "USER_USER_1_CANDIDATE_PHONE": "+1-415-555-0000",
         "IMAP_PASSWORD": "mail-secret",
         "TELEGRAM_BOT_TOKEN": "bot-secret",
         "APIFY_API_TOKEN": "apify-secret",
@@ -77,6 +80,7 @@ def test_sanitized_subprocess_env_preserves_opencode_go_key_and_strips_pii() -> 
     assert cleaned["HERMES_HOME"] == "/tmp/home/.hermes"
     for key in cleaned:
         assert not key.upper().startswith("CANDIDATE_")
+        assert "_CANDIDATE_" not in key.upper()
     assert "IMAP_PASSWORD" not in cleaned
     assert "TELEGRAM_BOT_TOKEN" not in cleaned
     assert "APIFY_API_TOKEN" not in cleaned

@@ -80,7 +80,7 @@ interface CareerDraft {
 }
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
-const PHONE_RE = /(?<!\d)(?:\+?\d[\d\s().-]{7,}\d)(?!\d)/
+const PHONE_RE = /(?<!\w)\+\d[\d\s().-]{7,}\d(?!\w)/
 
 function detectClientPii(value: unknown): string | null {
   if (typeof value === "string") {

@@ -286,3 +286,139 @@ def test_mock_optimizer_and_owner_verified_approval_mutates_yaml_once(tmp_path: 
     updated_cfg = load_app_config(bundle.env.jobhunter_config_path)
     broken_cfg = next(i for i in updated_cfg.ingestors if i.id == "broken-feed")
     assert broken_cfg.enabled is False
+
+
+def test_multi_user_optimizer_isolates_proposals_and_updates_user_track(tmp_path: Path) -> None:
+    from app.hermes.optimizer import proposals_store_path
+    from app.hermes.profiles import save_user_profile_yaml
+    from app.shared.config import load_user_bundle
+
+    data_dir = tmp_path / "data"
+    users_dir = data_dir / "users"
+    config_path = data_dir / "config.yaml"
+    db_path = data_dir / "jobs.sqlite"
+
+    save_app_config_yaml(
+        {
+            "schema_version": 1,
+            "app": {"timezone": "UTC", "data_dir": str(data_dir)},
+            "hermes": {"provider": "mock", "model_provider": "opencode-go"},
+            "ingestors": [{"id": "public-json-api", "type": "json_api", "enabled": True}],
+        },
+        config_path,
+    )
+    for uid in ("user-a", "user-b"):
+        save_user_profile_yaml(
+            {"schema_version": 1, "user_id": uid, "display_name": uid},
+            users_dir,
+            db_path=db_path,
+        )
+        save_master_facts_yaml(
+            {
+                "schema_version": 1,
+                "skills": [
+                    {
+                        "evidence_id": "EVIDENCE:SKILL-01",
+                        "category": "Backend",
+                        "items": ["Python", "SQLite"],
+                        "tags": ["backend"],
+                    }
+                ],
+            },
+            users_dir / uid / "master_facts.yaml",
+        )
+        save_track_profile_yaml(
+            {
+                "schema_version": 1,
+                "track_id": "main",
+                "display_name": f"{uid} main",
+                "enabled": True,
+                "required_keywords": ["Python"],
+                "preferred_keywords": [],
+                "dealbreakers": [],
+                "ingestors": ["public-json-api"],
+            },
+            users_dir / uid / "tracks",
+            db_path=db_path,
+            user_id=uid,
+        )
+
+    env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=data_dir,
+        JOBHUNTER_CONFIG_PATH=config_path,
+        JOBHUNTER_DB_PATH=db_path,
+        LLM_PROVIDER="mock",
+        TELEGRAM_OWNER_USER_ID="555000111",
+    )
+    bundle_a = load_user_bundle(env, user_id="user-a")
+    bundle_b = load_user_bundle(env, user_id="user-b")
+
+    offers = [
+        JobOffer(
+            source_id="public-json-api",
+            external_id=f"shared-{i}",
+            dedup_hash=compute_dedup_hash(
+                "public-json-api",
+                f"Python Engineer {i}",
+                f"Acme {i}",
+                f"https://example.org/jobs/shared-{i}",
+            ),
+            title=f"Python Engineer {i}",
+            company=f"Acme {i}",
+            url=f"https://example.org/jobs/shared-{i}",
+            work_mode=WorkMode.REMOTE,
+            description_raw="Python backend with SQLite.",
+        )
+        for i in range(1, 3)
+    ]
+    for bundle in (bundle_a, bundle_b):
+        run_ingestion_pipeline(
+            bundle,
+            dry_run=False,
+            ingestors=[StaticTestIngestor("public-json-api", offers)],
+        )
+        conn = init_db(db_path)
+        try:
+            with write_transaction(conn):
+                conn.execute(
+                    """
+                    UPDATE job_matches
+                    SET score_grade = 'B', score_numeric = 80.0,
+                        ats_keywords_missing_json = ?, scored_at = '2026-12-27T10:00:00Z'
+                    WHERE user_id = ? AND track_id = 'main';
+                    """,
+                    (json.dumps(["SQLite"]), bundle.user.user_id),
+                )
+        finally:
+            conn.close()
+
+    report_a = generate_optimization_proposals(bundle_a)
+    report_b = generate_optimization_proposals(bundle_b)
+    assert proposals_store_path(data_dir, user_id="user-a") != proposals_store_path(
+        data_dir, user_id="user-b"
+    )
+    prop_a = next(
+        p for p in report_a.proposals if p.action_type == ProposalActionType.ADD_PREFERRED_KEYWORD
+    )
+    prop_b = next(
+        p for p in report_b.proposals if p.action_type == ProposalActionType.ADD_PREFERRED_KEYWORD
+    )
+
+    resolved_a = resolve_proposal_decision(
+        bundle_a,
+        callback_data=f"opt:approve:{prop_a.proposal_id}",
+        actor_user_id="555000111",
+    )
+    assert resolved_a.status == ProposalStatus.APPLIED
+    assert "SQLite" in load_tracks(users_dir / "user-a" / "tracks")["main"].preferred_keywords
+    assert "SQLite" not in load_tracks(users_dir / "user-b" / "tracks")["main"].preferred_keywords
+    assert prop_b.status == ProposalStatus.PENDING
+    # Resolving user-b's identical proposal_id still succeeds independently
+    resolved_b = resolve_proposal_decision(
+        bundle_b,
+        callback_data=f"opt:approve:{prop_b.proposal_id}",
+        actor_user_id="555000111",
+    )
+    assert resolved_b.status == ProposalStatus.APPLIED
+    assert "SQLite" in load_tracks(users_dir / "user-b" / "tracks")["main"].preferred_keywords

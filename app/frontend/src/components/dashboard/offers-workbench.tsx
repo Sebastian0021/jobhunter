@@ -363,7 +363,8 @@ export function OffersWorkbench({
                           {APPLICATION_STATUS_LABELS[application.status]}
                         </Badge>
                       )}
-                      {user.cv_enabled && application?.has_cv_pdf && (
+                      {(activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled) &&
+                        application?.has_cv_pdf && (
                         <Badge variant="secondary">
                           <FileCheck2Icon data-icon="inline-start" />
                           PDF

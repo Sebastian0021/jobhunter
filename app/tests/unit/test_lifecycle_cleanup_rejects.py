@@ -689,3 +689,89 @@ def test_run_ingestion_pipeline_only_ingestors_lifecycle_and_ordered_events(
     assert events[2].metrics["passed"] == 1
     assert events[3].metrics["recalculated_matches"] == 2
     assert events[4].metrics["total_new"] == 1
+
+
+def test_reject_job_permanently_removes_and_hides_across_all_tracks_of_same_user(
+    tmp_path: Path,
+) -> None:
+    from app.backend.api.service import list_jobs
+
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+    env, bundles = _setup_multi_user_workspace(
+        tmp_path,
+        {
+            "user-a": [
+                _make_track("track-a", max_active_days=14),
+                _make_track("track-b", max_active_days=14),
+            ],
+            "user-b": [_make_track("track-a", max_active_days=14)],
+        },
+    )
+    offer = _make_offer(
+        "indeed",
+        "job-multitrack-rej",
+        "Python Backend Role",
+        published_at=now,
+        ingested_at=now,
+    )
+    run_ingestion_pipeline(
+        bundles["user-a"],
+        ingestors=[_RecordingIngestor("indeed", [offer])],
+        clean_before=False,
+        recalculate_after=False,
+        now_utc=now,
+    )
+    run_ingestion_pipeline(
+        bundles["user-b"],
+        ingestors=[_RecordingIngestor("indeed", [offer])],
+        clean_before=False,
+        recalculate_after=False,
+        now_utc=now,
+    )
+
+    conn = init_db(env.jobhunter_db_path)
+    try:
+        job_id = int(
+            conn.execute(
+                "SELECT id FROM jobs WHERE external_id = 'job-multitrack-rej';"
+            ).fetchone()["id"]
+        )
+    finally:
+        conn.close()
+
+    # Rejecting from track-a hides the offer across BOTH tracks of user-a
+    assert reject_job_permanently(bundles["user-a"], job_id=job_id, track_id="track-a") is True
+
+    conn = init_db(env.jobhunter_db_path)
+    try:
+        a_matches = conn.execute(
+            "SELECT COUNT(*) FROM job_matches WHERE user_id = 'user-a' AND job_id = ?;",
+            (job_id,),
+        ).fetchone()[0]
+        b_matches = conn.execute(
+            "SELECT COUNT(*) FROM job_matches WHERE user_id = 'user-b' AND job_id = ?;",
+            (job_id,),
+        ).fetchone()[0]
+        assert a_matches == 0
+        assert b_matches == 1
+    finally:
+        conn.close()
+
+    assert (
+        list_jobs(
+            bundles["user-a"], track_id="track-a", prefilter_only=False, scope_to_user=True
+        ).total
+        == 0
+    )
+    assert (
+        list_jobs(
+            bundles["user-a"], track_id="track-b", prefilter_only=False, scope_to_user=True
+        ).total
+        == 0
+    )
+    assert (
+        list_jobs(
+            bundles["user-b"], track_id="track-a", prefilter_only=False, scope_to_user=True
+        ).total
+        == 1
+    )

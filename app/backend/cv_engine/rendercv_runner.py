@@ -19,7 +19,7 @@ from rendercv.schema.models.locale.locale import available_locales
 
 from app.backend.cv_engine.qa_cv_gate import assert_tailored_cv_valid, load_draft_facts_and_track
 from app.backend.llm.hermes_client import HermesClient, row_to_job_offer
-from app.shared.config import PiiSettings, RuntimeBundle
+from app.shared.config import PiiSettings, RuntimeBundle, load_pii_for_user
 from app.shared.contracts import (
     ApplicationStatus,
     MasterFacts,
@@ -360,12 +360,13 @@ def prepare_tailored_cv_for_job(
         )
         base_cv_dir = output_dir or default_cv_dir
         pdf_path = base_cv_dir / f"job_{job_id}_{track.track_id}.pdf"
+        resolved_pii = pii if pii is not None else load_pii_for_user(user_id)
         artifact = render_validated_cv_pdf(
             draft,
             master_facts=bundle.master_facts,
             track=track,
             output_pdf_path=pdf_path,
-            pii=pii,
+            pii=resolved_pii,
             default_locale=bundle.config.app.default_locale,
         )
 
