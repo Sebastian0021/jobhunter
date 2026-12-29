@@ -1,7 +1,8 @@
-import { ActivityIcon, AlertTriangleIcon, CheckCircle2Icon } from "lucide-react"
+import { ActivityIcon, AlertTriangleIcon, CheckCircle2Icon, PlayIcon, SearchIcon } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
@@ -17,6 +18,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Table,
   TableBody,
@@ -31,6 +33,10 @@ import { formatShortDate } from "@/lib/format"
 interface ScrapersPanelProps {
   health: ScraperHealthResponse | null
   loading: boolean
+  isRunning: boolean
+  runningIngestorId: string | null
+  onRunAll: () => void
+  onRunIngestor: (ingestorId: string) => void
 }
 
 const RUN_STATUS_LABELS: Record<string, string> = {
@@ -40,7 +46,14 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   running: "En curso",
 }
 
-export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
+export function ScrapersPanel({
+  health,
+  loading,
+  isRunning,
+  runningIngestorId,
+  onRunAll,
+  onRunIngestor,
+}: ScrapersPanelProps) {
   if (loading && !health) {
     return (
       <Card>
@@ -67,22 +80,32 @@ export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
     )
   }
 
+  // Ocultar conectores imap_eml inactivos de la vista operativa y de alertas.
+  const visibleIngestors = health.ingestors.filter(
+    (item) => !(item.ingestor_type === "imap_eml" && !item.enabled)
+  )
+  const hasVisibleErrors = visibleIngestors.some(
+    (item) => item.enabled && item.last_status === "error"
+  )
+  const hasEnabledIngestors = visibleIngestors.some((item) => item.enabled)
+
   return (
     <div className="flex flex-col gap-4">
-      {!health.healthy && (
+      {hasVisibleErrors && (
         <Alert variant="destructive">
           <AlertTriangleIcon />
           <AlertTitle>Hay conectores habilitados con fallos recientes</AlertTitle>
           <AlertDescription>
-            Revisá el detalle del error en la tabla inferior. Uptime Kuma v2 puede monitorear este
-            estado en <code className="font-mono">/health/scrapers?strict=true</code>.
+            Revisá el detalle del error en la tabla inferior o reintentá un portal puntual. Uptime
+            Kuma v2 monitorea este estado en{" "}
+            <code className="font-mono">/health/scrapers?strict=true</code>.
           </AlertDescription>
         </Alert>
       )}
 
       <Card>
         <CardHeader className="border-b">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle>Estado de conectores de ingesta</CardTitle>
               <CardDescription>
@@ -90,27 +113,46 @@ export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
                 en SQLite
               </CardDescription>
             </div>
-            <Badge
-              variant={
-                health.status === "degraded"
-                  ? "destructive"
-                  : health.status === "ok"
-                    ? "secondary"
-                    : "outline"
-              }
-            >
-              {health.healthy ? (
-                <CheckCircle2Icon data-icon="inline-start" />
-              ) : (
-                <AlertTriangleIcon data-icon="inline-start" />
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={
+                  hasVisibleErrors
+                    ? "destructive"
+                    : health.status === "ok"
+                      ? "secondary"
+                      : "outline"
+                }
+              >
+                {!hasVisibleErrors ? (
+                  <CheckCircle2Icon data-icon="inline-start" />
+                ) : (
+                  <AlertTriangleIcon data-icon="inline-start" />
+                )}
+                Estado: {hasVisibleErrors ? "degraded" : health.status}
+              </Badge>
+
+              {hasEnabledIngestors && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  disabled={isRunning}
+                  onClick={onRunAll}
+                >
+                  {isRunning && !runningIngestorId ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <SearchIcon data-icon="inline-start" />
+                  )}
+                  Buscar en todos
+                </Button>
               )}
-              Estado: {health.status}
-            </Badge>
+            </div>
           </div>
         </CardHeader>
 
         <CardContent>
-          {health.ingestors.length === 0 ? (
+          {visibleIngestors.length === 0 ? (
             <Empty className="py-10">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -118,8 +160,9 @@ export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
                 </EmptyMedia>
                 <EmptyTitle>Sin conectores configurados</EmptyTitle>
                 <EmptyDescription>
-                  Habilitá tus fuentes de ofertas en <code className="font-mono">data/config.yaml</code>{" "}
-                  o mediante el onboarding de Hermes en Telegram.
+                  Habilitá tus fuentes de ofertas en{" "}
+                  <code className="font-mono">data/config.yaml</code> o mediante el onboarding de
+                  Hermes en Telegram.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -133,16 +176,18 @@ export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
                   <TableHead>Última ejecución</TableHead>
                   <TableHead className="text-right">Obtenidas / Nuevas</TableHead>
                   <TableHead>Diagnóstico</TableHead>
+                  <TableHead className="text-right">Acción</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {health.ingestors.map((item) => {
+                {visibleIngestors.map((item) => {
                   const statusVariant =
                     item.last_status === "error"
                       ? "destructive"
                       : item.last_status === "success"
                         ? "secondary"
                         : "outline"
+                  const isThisRunning = isRunning && runningIngestorId === item.ingestor_id
                   return (
                     <TableRow key={item.ingestor_id}>
                       <TableCell className="font-mono text-xs font-medium">
@@ -156,9 +201,11 @@ export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
                       <TableCell className="text-muted-foreground">{item.ingestor_type}</TableCell>
                       <TableCell>
                         <Badge variant={statusVariant}>
-                          {item.last_status
-                            ? (RUN_STATUS_LABELS[item.last_status] ?? item.last_status)
-                            : "Sin ejecuciones"}
+                          {isThisRunning
+                            ? "Buscando…"
+                            : item.last_status
+                              ? (RUN_STATUS_LABELS[item.last_status] ?? item.last_status)
+                              : "Sin ejecuciones"}
                         </Badge>
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
@@ -171,6 +218,22 @@ export function ScrapersPanel({ health, loading }: ScrapersPanelProps) {
                         {item.error_message
                           ? `${item.error_message} (${item.consecutive_errors}x)`
                           : `${item.total_runs} ejecuciones`}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={!item.enabled || isRunning}
+                          onClick={() => onRunIngestor(item.ingestor_id)}
+                        >
+                          {isThisRunning ? (
+                            <Spinner data-icon="inline-start" />
+                          ) : (
+                            <PlayIcon data-icon="inline-start" />
+                          )}
+                          {isThisRunning ? "Buscando…" : "Buscar ahora"}
+                        </Button>
                       </TableCell>
                     </TableRow>
                   )

@@ -36,7 +36,7 @@ interface TopBarProps {
   refreshing: boolean
   onRefresh: () => void
   onOpenScrapersTab: () => void
-  /** Slot para el botón principal "Buscar ofertas" (conectado en Task 6). */
+  /** Slot para el botón principal "Buscar ofertas" con progreso en vivo (SSE). */
   searchSlot?: React.ReactNode
 }
 
