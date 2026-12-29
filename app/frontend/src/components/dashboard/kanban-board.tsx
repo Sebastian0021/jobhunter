@@ -32,8 +32,8 @@ import { toast } from "@/components/ui/toast"
 import {
   type ApplicationStatus,
   type KanbanApplicationItem,
-  getCvPdfUrl,
-  updateApplication,
+  getUserCvPdfUrl,
+  updateUserApplication,
 } from "@/lib/api"
 import {
   ACTIVE_KANBAN_STATUSES,
@@ -45,6 +45,7 @@ import {
 } from "@/lib/format"
 
 interface KanbanBoardProps {
+  userId: string
   items: KanbanApplicationItem[]
   loading: boolean
   onInspectOffer: (jobId: number, trackId: string) => void
@@ -52,6 +53,7 @@ interface KanbanBoardProps {
 }
 
 export function KanbanBoard({
+  userId,
   items,
   loading,
   onInspectOffer,
@@ -73,7 +75,7 @@ export function KanbanBoard({
     const key = `${item.job.id}:${item.application.track_id}`
     setUpdatingKey(key)
     try {
-      await updateApplication(item.job.id, item.application.track_id, {
+      await updateUserApplication(userId, item.job.id, item.application.track_id, {
         status: nextStatus,
       })
       toast.add({
@@ -169,7 +171,7 @@ export function KanbanBoard({
                     const isBusy = updatingKey === cardKey
                     const pdfUrl = item.application.has_cv_pdf
                       ? (item.application.cv_download_url ??
-                        getCvPdfUrl(item.job.id, item.application.track_id))
+                        getUserCvPdfUrl(userId, item.job.id, item.application.track_id))
                       : null
 
                     return (

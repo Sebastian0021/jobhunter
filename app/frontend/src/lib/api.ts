@@ -7,6 +7,9 @@ import type { components, operations } from "@/lib/api-schema"
 
 type Schemas = components["schemas"]
 
+export type UserSummary = Schemas["UserSummary"]
+export type UsersListResponse = Schemas["UsersListResponse"]
+export type UserUpdateRequest = Schemas["UserUpdateRequest"]
 export type TrackSummary = Schemas["TrackSummary"]
 export type JobListItem = Schemas["JobListItem"]
 export type JobsListResponse = Schemas["JobsListResponse"]
@@ -29,8 +32,19 @@ export type LexicalScoringConfig = Schemas["LexicalScoringConfig"]
 export type TrackScoringConfigView = Schemas["TrackScoringConfigView"]
 export type TrackScoringUpdateRequest = Schemas["TrackScoringUpdateRequest"]
 export type TrackScoringUpdateResponse = Schemas["TrackScoringUpdateResponse"]
+export type ManualOfferRequest = Schemas["ManualOfferRequest"]
+export type RejectJobRequest = Schemas["RejectJobRequest"]
+export type RejectJobResponse = Schemas["RejectJobResponse"]
+export type CleanupRequest = Schemas["CleanupRequest"]
+export type CleanupResponse = Schemas["CleanupResponse"]
+export type IngestRunRequest = Schemas["IngestRunRequest"]
+export type IngestRunStatusView = Schemas["IngestRunStatusView"]
+export type IngestProgressEventView = Schemas["IngestProgressEventView"]
 
 export type JobsQuery = NonNullable<operations["api_list_jobs_api_jobs_get"]["parameters"]["query"]>
+export type UserJobsQuery = NonNullable<
+  operations["api_list_user_jobs_api_users__user_id__jobs_get"]["parameters"]["query"]
+>
 
 /** Error raised for any non-2xx response, carrying anti-hallucination violations when present. */
 export class ApiError extends Error {
@@ -86,6 +100,105 @@ async function request<T>(
 
 const enc = encodeURIComponent
 
+// --- Multi-user API clients ---
+
+export const fetchUsers = () =>
+  request<UsersListResponse>("GET", "/api/users").then((r) => r.users)
+
+export const updateUser = (userId: string, body: UserUpdateRequest) =>
+  request<UserSummary>("PUT", `/api/users/${enc(userId)}`, { body })
+
+export const fetchUserTracks = (userId: string) =>
+  request<Schemas["TracksListResponse"]>("GET", `/api/users/${enc(userId)}/tracks`).then(
+    (r) => r.tracks
+  )
+
+export const fetchUserJobs = (userId: string, query: UserJobsQuery) =>
+  request<JobsListResponse>("GET", `/api/users/${enc(userId)}/jobs`, { query })
+
+export const fetchUserJobDetail = (userId: string, jobId: number, trackId?: string) =>
+  request<JobDetailResponse>("GET", `/api/users/${enc(userId)}/jobs/${jobId}`, {
+    query: { track_id: trackId },
+  })
+
+export const rejectUserJob = (userId: string, jobId: number, trackId?: string) =>
+  request<RejectJobResponse>("POST", `/api/users/${enc(userId)}/jobs/${jobId}/reject`, {
+    body: { track_id: trackId ?? null },
+  })
+
+export const createManualOffer = (userId: string, body: ManualOfferRequest) =>
+  request<JobDetailResponse>("POST", `/api/users/${enc(userId)}/jobs/manual`, { body })
+
+export const fetchUserApplications = (userId: string, trackId?: string) =>
+  request<ApplicationsListResponse>("GET", `/api/users/${enc(userId)}/applications`, {
+    query: { track_id: trackId },
+  })
+
+export const updateUserApplication = (
+  userId: string,
+  jobId: number,
+  trackId: string,
+  body: ApplicationUpdateRequest
+) =>
+  request<KanbanApplicationItem>(
+    "PUT",
+    `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/application`,
+    { body }
+  )
+
+export const scoreUserJobForTrack = (userId: string, jobId: number, trackId: string) =>
+  request<TrackMatchView>(
+    "POST",
+    `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/score`
+  )
+
+export const prepareUserJobCv = (userId: string, jobId: number, trackId: string) =>
+  request<PrepareCvResponse>(
+    "POST",
+    `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/prepare`
+  )
+
+export const getUserCvPdfUrl = (userId: string, jobId: number, trackId: string) =>
+  `/api/users/${enc(userId)}/jobs/${jobId}/tracks/${enc(trackId)}/cv.pdf`
+
+export const fetchUserTrackScoring = (userId: string, trackId: string) =>
+  request<TrackScoringConfigView>(
+    "GET",
+    `/api/users/${enc(userId)}/tracks/${enc(trackId)}/scoring`
+  )
+
+export const updateUserTrackScoring = (
+  userId: string,
+  trackId: string,
+  body: TrackScoringUpdateRequest
+) =>
+  request<TrackScoringUpdateResponse>(
+    "PUT",
+    `/api/users/${enc(userId)}/tracks/${enc(trackId)}/scoring`,
+    { body }
+  )
+
+export const runUserCleanup = (userId: string, body?: CleanupRequest) =>
+  request<CleanupResponse>("POST", `/api/users/${enc(userId)}/cleanup`, {
+    body: body ?? {},
+  })
+
+export const startUserIngest = (userId: string, body?: Partial<IngestRunRequest>) =>
+  request<IngestRunStatusView>("POST", `/api/users/${enc(userId)}/ingest/run`, {
+    body: body ?? {},
+  })
+
+export const fetchUserIngestStatus = (userId: string) =>
+  request<IngestRunStatusView>("GET", `/api/users/${enc(userId)}/ingest/status`)
+
+export const getUserIngestStreamUrl = (userId: string) =>
+  `/api/users/${enc(userId)}/ingest/stream`
+
+// --- Global / legacy compatibility clients ---
+
+export const fetchScraperHealth = () =>
+  request<ScraperHealthResponse>("GET", "/health/scrapers")
+
 export const fetchTracks = () =>
   request<Schemas["TracksListResponse"]>("GET", "/api/tracks").then((r) => r.tracks)
 
@@ -99,9 +212,6 @@ export const fetchApplications = (trackId?: string) =>
   request<ApplicationsListResponse>("GET", "/api/applications", {
     query: { track_id: trackId },
   })
-
-export const fetchScraperHealth = () =>
-  request<ScraperHealthResponse>("GET", "/health/scrapers")
 
 export const scoreJobForTrack = (jobId: number, trackId: string) =>
   request<TrackMatchView>("POST", `/api/jobs/${jobId}/tracks/${enc(trackId)}/score`)

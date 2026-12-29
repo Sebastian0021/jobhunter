@@ -44,12 +44,13 @@ import {
   type TrackScoringConfigView,
   type TrackScoringUpdateRequest,
   type TrackSummary,
-  fetchTrackScoring,
-  updateTrackScoring,
+  fetchUserTrackScoring,
+  updateUserTrackScoring,
 } from "@/lib/api"
 import { formatSignedWeight, weightBadgeVariant } from "@/lib/format"
 
 interface KeywordScoringEditorProps {
+  userId: string
   activeTrack: TrackSummary | null
   onSaved: () => Promise<void>
 }
@@ -194,7 +195,7 @@ function toDraft(config: TrackScoringConfigView): ScoringDraft {
   }
 }
 
-export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEditorProps) {
+export function KeywordScoringEditor({ userId, activeTrack, onSaved }: KeywordScoringEditorProps) {
   const [loadedTrackId, setLoadedTrackId] = React.useState<string | null>(null)
   const [draft, setDraft] = React.useState<ScoringDraft | null>(null)
   const [loading, setLoading] = React.useState(false)
@@ -209,14 +210,14 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
 
   const trackId = activeTrack?.track_id ?? null
 
-  const reloadScoring = React.useCallback(async (id: string) => {
+  const reloadScoring = React.useCallback(async (uid: string, id: string) => {
     setLoading(true)
     setLoadError(null)
     setSaveError(null)
     try {
-      const config = await fetchTrackScoring(id)
+      const config = await fetchUserTrackScoring(uid, id)
       setDraft(toDraft(config))
-      setLoadedTrackId(id)
+      setLoadedTrackId(`${uid}:${id}`)
       setDirty(false)
     } catch (err) {
       setLoadError(
@@ -234,8 +235,8 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
       setLoadedTrackId(null)
       return
     }
-    void reloadScoring(trackId)
-  }, [reloadScoring, trackId])
+    void reloadScoring(userId, trackId)
+  }, [reloadScoring, trackId, userId])
 
   if (!activeTrack) {
     return (
@@ -258,7 +259,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
     )
   }
 
-  if (loading || (trackId !== loadedTrackId && !loadError)) {
+  if (loading || (`${userId}:${trackId}` !== loadedTrackId && !loadError)) {
     return (
       <Card>
         <CardHeader>
@@ -363,7 +364,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
     setSaveError(null)
     try {
       const payload: TrackScoringUpdateRequest = draft
-      const result = await updateTrackScoring(trackId, payload)
+      const result = await updateUserTrackScoring(userId, trackId, payload)
       setDraft(toDraft(result.config))
       setDirty(false)
       toast.add({
@@ -548,7 +549,7 @@ export function KeywordScoringEditor({ activeTrack, onSaved }: KeywordScoringEdi
               type="button"
               variant="ghost"
               disabled={saving || !dirty}
-              onClick={() => void reloadScoring(activeTrack.track_id)}
+              onClick={() => void reloadScoring(userId, activeTrack.track_id)}
             >
               <RefreshCwIcon data-icon="inline-start" />
               Descartar cambios
