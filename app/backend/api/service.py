@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from app.backend.api.schemas import (
     BatchScoreResponse,
     CleanupRequest,
     CleanupResponse,
+    EnrichJobResponse,
     IngestorHealthItem,
     JobDetailResponse,
     JobListItem,
@@ -37,7 +39,10 @@ from app.backend.api.schemas import (
     UserSummary,
     UserUpdateRequest,
 )
-from app.backend.cv_engine.rendercv_runner import prepare_tailored_cv_for_job
+from app.backend.cv_engine.rendercv_runner import (
+    prepare_tailored_cv_for_job,
+    render_template_preview_pdf,
+)
 from app.backend.ingestors import IngestorRegistry
 from app.backend.ingestors.enrichment import enrich_job_description_in_db
 from app.backend.llm.hermes_client import HermesClient, row_to_job_offer, score_pending_matches
@@ -45,6 +50,7 @@ from app.backend.pipeline import (
     add_manual_offer,
     clean_expired_jobs,
     recalculate_lexical_scores,
+    recalculate_lexical_scores_for_job,
     reject_job_permanently,
     sync_tracks_to_db,
 )
@@ -63,14 +69,19 @@ from app.shared.config import (
     load_pii_for_user,
     load_runtime_bundle,
     load_user_bundle,
+    load_user_contact,
+    save_user_contact,
 )
 from app.shared.contracts import (
     ApplicationStatus,
+    CvLanguageOption,
     LexicalMatchBreakdown,
     MasterFacts,
     ScoreGrade,
     ScraperRunStatus,
+    SocialNetworkEntry,
     TrackProfile,
+    UserContactProfile,
     UserProfile,
     WorkMode,
 )
@@ -213,7 +224,13 @@ def _row_to_application_view(
     job_id = int(row[f"{prefix}job_id"])
     track_id = str(row[f"{prefix}track_id"])
     safe_pdf = resolve_safe_cv_pdf_path(row[f"{prefix}cv_pdf_path"], data_dir)
-    has_pdf = safe_pdf is not None
+    variants_col = f"{prefix}cv_variants_json"
+    raw_variants = row[variants_col] if variants_col in set(row.keys()) else None
+    cv_variants: dict[str, str] = {}
+    for lang, raw_path in _parse_str_dict(raw_variants).items():
+        if resolve_safe_cv_pdf_path(raw_path, data_dir) is not None:
+            cv_variants[lang] = f"{url_prefix}/jobs/{job_id}/tracks/{track_id}/cv.pdf?lang={lang}"
+    has_pdf = safe_pdf is not None or bool(cv_variants)
     return ApplicationSummaryView(
         job_id=job_id,
         track_id=track_id,
@@ -222,6 +239,7 @@ def _row_to_application_view(
         cv_download_url=(
             f"{url_prefix}/jobs/{job_id}/tracks/{track_id}/cv.pdf" if has_pdf else None
         ),
+        cv_variants=cv_variants,
         form_answers=_parse_str_dict(row[f"{prefix}form_answers_json"]),
         notes=row[f"{prefix}notes"],
         applied_at=_parse_dt(row[f"{prefix}applied_at"]),
@@ -475,6 +493,7 @@ def list_track_summaries(bundle: RuntimeBundle) -> TracksListResponse:
             TrackSummary(
                 track_id=track.track_id,
                 display_name=track.display_name or track.track_id,
+                purpose=track.purpose,
                 enabled=track.enabled,
                 is_default=track.is_default,
                 cv_enabled=track.cv_enabled,
@@ -531,6 +550,7 @@ _APP_SELECT_COLUMNS = """
     a.track_id AS a_track_id,
     a.status AS a_status,
     a.cv_pdf_path AS a_cv_pdf_path,
+    a.cv_variants_json AS a_cv_variants_json,
     a.form_answers_json AS a_form_answers_json,
     a.notes AS a_notes,
     a.applied_at AS a_applied_at,
@@ -1009,11 +1029,79 @@ def run_batch_scoring(
     return BatchScoreResponse(scored_matches=scored)
 
 
+def enrich_job_for_user(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    track_id: str | None = None,
+    registry: IngestorRegistry | None = None,
+    url_prefix: str = "/api",
+) -> EnrichJobResponse:
+    """Force fetch_detail outside DB tx, persist improved JD, and recalculate lexical scores."""
+    if track_id is not None and track_id not in bundle.tracks:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        job_row = conn.execute(
+            """
+            SELECT source_id, external_id, dedup_hash, title, company, url,
+                   location, work_mode, salary_min, salary_max, currency,
+                   description_raw, published_at
+            FROM jobs
+            WHERE id = ?;
+            """,
+            (job_id,),
+        ).fetchone()
+        if job_row is None:
+            msg = f"Job id {job_id} not found"
+            raise KeyError(msg)
+        offer = row_to_job_offer(job_row)
+    finally:
+        conn.close()
+
+    previous_length = len((offer.description_raw or "").strip())
+    # Strictly outside any SQLite connection/transaction
+    enriched_offer = enrich_job_description_in_db(
+        bundle,
+        job_id=job_id,
+        offer=offer,
+        registry=registry,
+        force=True,
+    )
+    new_length = len((enriched_offer.description_raw or "").strip())
+    was_enriched = enriched_offer.description_raw != offer.description_raw
+
+    recalculated_matches = 0
+    if was_enriched:
+        recalculated_matches = recalculate_lexical_scores_for_job(
+            bundle,
+            job_id=job_id,
+            offer=enriched_offer,
+        )
+
+    detail = get_job_detail(
+        bundle,
+        job_id=job_id,
+        track_id=track_id,
+        url_prefix=url_prefix,
+    )
+    return EnrichJobResponse(
+        enriched=was_enriched,
+        previous_length=previous_length,
+        new_length=new_length,
+        recalculated_matches=recalculated_matches,
+        detail=detail,
+    )
+
+
 def prepare_cv_for_job_and_track(
     bundle: RuntimeBundle,
     *,
     job_id: int,
     track_id: str,
+    language: CvLanguageOption | None = None,
     pii: PiiSettings | None = None,
     client: HermesClient | None = None,
     registry: IngestorRegistry | None = None,
@@ -1050,11 +1138,12 @@ def prepare_cv_for_job_and_track(
             registry=registry,
         )
 
-    resolved_pii = pii if pii is not None else load_pii_for_user(user_id)
+    resolved_pii = pii if pii is not None else load_pii_for_user(user_id, env=bundle.env)
     artifact = prepare_tailored_cv_for_job(
         bundle,
         job_id=job_id,
         track_id=track_id,
+        language=language,
         pii=resolved_pii,
         client=client,
     )
@@ -1083,9 +1172,12 @@ def prepare_cv_for_job_and_track(
         msg = f"Application PDF record missing after render for job {job_id} ({track_id})"
         raise RuntimeError(msg)
 
+    page_counts = {lang: item.page_count for lang, item in artifact.variants.items()}
     return PrepareCvResponse(
         application=app_view,
         cv_download_url=app_view.cv_download_url,
+        cv_variants=app_view.cv_variants,
+        page_counts=page_counts,
         form_answers=artifact.form_answers,
         evidence_ids_used=artifact.evidence_ids_used,
     )
@@ -1096,6 +1188,7 @@ def get_verified_cv_pdf_path(
     *,
     job_id: int,
     track_id: str,
+    lang: Literal["es", "en"] | None = None,
 ) -> Path:
     """Return the verified PDF path inside jobhunter_data_dir or raise 404 errors."""
     if track_id not in bundle.tracks:
@@ -1105,7 +1198,7 @@ def get_verified_cv_pdf_path(
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         row = conn.execute(
-            "SELECT cv_pdf_path FROM applications "
+            "SELECT cv_pdf_path, cv_variants_json FROM applications "
             "WHERE user_id = ? AND job_id = ? AND track_id = ?;",
             (bundle.user.user_id, job_id, track_id),
         ).fetchone()
@@ -1116,11 +1209,102 @@ def get_verified_cv_pdf_path(
         msg = f"Application not found for job {job_id} and track {track_id!r}"
         raise KeyError(msg)
 
-    safe_path = resolve_safe_cv_pdf_path(row["cv_pdf_path"], bundle.env.jobhunter_data_dir)
+    data_dir = bundle.env.jobhunter_data_dir
+    variants_map = _parse_str_dict(row["cv_variants_json"])
+    safe_path: Path | None = None
+    if lang is not None:
+        if variants_map:
+            safe_path = resolve_safe_cv_pdf_path(variants_map.get(lang), data_dir)
+        else:
+            # Retrocompatible fallback for pre-Fase-8 rows with cv_variants_json='{}'
+            safe_path = resolve_safe_cv_pdf_path(row["cv_pdf_path"], data_dir)
+    else:
+        safe_path = resolve_safe_cv_pdf_path(row["cv_pdf_path"], data_dir)
+        if safe_path is None:
+            for candidate_raw in variants_map.values():
+                safe_path = resolve_safe_cv_pdf_path(candidate_raw, data_dir)
+                if safe_path is not None:
+                    break
+
     if safe_path is None:
         msg = f"Verified CV PDF not available for job {job_id} and track {track_id!r}"
         raise FileNotFoundError(msg)
     return safe_path
+
+
+def get_user_contact(bundle: RuntimeBundle) -> UserContactProfile:
+    """Return local-only contact/PII profile for the selected user."""
+    return load_user_contact(bundle.env, bundle.user.user_id)
+
+
+_BASIC_EMAIL_RE = re.compile(r"^[^\s@]+@(?:[^\s@.]+\.)+[^\s@.]{2,}$")
+
+
+def update_user_contact(
+    bundle: RuntimeBundle,
+    *,
+    contact: UserContactProfile,
+) -> UserContactProfile:
+    """Persist local-only contact/PII profile to contact.yaml (0o600) without touching facts."""
+    cleaned_email = contact.email.strip()
+    if cleaned_email and not _BASIC_EMAIL_RE.match(cleaned_email):
+        msg = "El correo electrónico ingresado no tiene un formato válido (ej. nombre@dominio.com)."
+        raise ValueError(msg)
+
+    cleaned_socials = [
+        SocialNetworkEntry(
+            network=entry.network.strip(),
+            url_or_handle=entry.url_or_handle.strip(),
+        )
+        for entry in contact.social_networks
+        if entry.network.strip() and entry.url_or_handle.strip()
+    ]
+    cleaned = UserContactProfile(
+        schema_version=1,
+        full_name=contact.full_name.strip(),
+        email=cleaned_email,
+        phone=contact.phone.strip(),
+        location=contact.location.strip(),
+        website=contact.website.strip(),
+        social_networks=cleaned_socials,
+    )
+    save_user_contact(bundle.env, bundle.user.user_id, cleaned)
+    return load_user_contact(bundle.env, bundle.user.user_id)
+
+
+def generate_track_cv_preview_pdf(
+    bundle: RuntimeBundle,
+    *,
+    track_id: str,
+    language: Literal["es", "en"] | None = None,
+) -> tuple[Path, Literal["es", "en"]]:
+    """Render a $0 offline template preview PDF without calling Hermes or holding DB tx."""
+    track = bundle.tracks.get(track_id)
+    if track is None:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    effective_lang: Literal["es", "en"]
+    if language is not None:
+        effective_lang = language
+    elif track.cv_settings.default_language in ("es", "en"):
+        effective_lang = track.cv_settings.default_language
+    else:
+        effective_lang = "es"
+
+    preview_dir = bundle.env.jobhunter_data_dir / "cvs" / bundle.user.user_id / "_previews"
+    output_pdf_path = preview_dir / f"preview_{track.track_id}_{effective_lang}.pdf"
+    render_template_preview_pdf(
+        bundle,
+        track_id=track.track_id,
+        output_pdf_path=output_pdf_path,
+        language=effective_lang,
+    )
+    safe_path = resolve_safe_cv_pdf_path(str(output_pdf_path), bundle.env.jobhunter_data_dir)
+    if safe_path is None:
+        msg = f"Preview PDF not available for track {track_id!r}"
+        raise FileNotFoundError(msg)
+    return safe_path, effective_lang
 
 
 def upsert_application_for_job(
@@ -1264,6 +1448,7 @@ def _track_to_scoring_view(
     return TrackScoringConfigView(
         track_id=track.track_id,
         display_name=track.display_name or track.track_id,
+        purpose=track.purpose,
         enabled=track.enabled,
         is_default=track.is_default,
         cv_enabled=track.cv_enabled,
@@ -1277,6 +1462,11 @@ def _track_to_scoring_view(
         preferred_keywords=list(track.preferred_keywords),
         dealbreakers=list(track.dealbreakers),
         locations=list(track.locations),
+        work_modes=list(track.work_modes),
+        salary_expectation=track.salary_expectation,
+        availability=track.availability,
+        form_answers=track.form_answers,
+        cv_settings=track.cv_settings,
         lexical_scoring=track.lexical_scoring,
     )
 
@@ -1337,6 +1527,8 @@ def update_track_scoring_config(
             msg = "display_name cannot be empty"
             raise ValueError(msg)
         updates["display_name"] = cleaned_name
+    if update.purpose is not None:
+        updates["purpose"] = update.purpose.strip()
     if update.enabled is not None:
         updates["enabled"] = update.enabled
     if update.is_default is not None:
@@ -1347,6 +1539,18 @@ def update_track_scoring_config(
         updates["experience_level"] = update.experience_level
     if update.ingestors is not None:
         updates["ingestors"] = _clean_str_list(update.ingestors)
+    if update.work_modes is not None:
+        updates["work_modes"] = list(dict.fromkeys(update.work_modes))
+    if update.salary_expectation is not None:
+        updates["salary_expectation"] = update.salary_expectation
+    if update.availability is not None:
+        updates["availability"] = update.availability.strip()
+    if update.form_answers is not None:
+        updates["form_answers"] = update.form_answers
+    if update.cv_settings is not None:
+        updates["cv_settings"] = update.cv_settings.model_copy(
+            update={"evidence_tags": _clean_str_list(update.cv_settings.evidence_tags)}
+        )
 
     merged_profile = track.model_copy(update=updates)
     saved_profile, _ = save_track_profile_yaml(

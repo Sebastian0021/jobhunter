@@ -27,6 +27,7 @@ def test_apply_migrations_is_idempotent_and_creates_core_tables(tmp_path: Path) 
             "001_initial_schema.sql",
             "002_lexical_score.sql",
             "003_users.sql",
+            "004_cv_variants.sql",
         ]
         assert second == []
 

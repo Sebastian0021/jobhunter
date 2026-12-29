@@ -12,10 +12,13 @@ import {
   SaveIcon,
   ShieldAlertIcon,
   SparklesIcon,
+  TagIcon,
   Trash2Icon,
   WrenchIcon,
   XIcon,
 } from "lucide-react"
+
+import { ContactProfileCard } from "@/components/dashboard/contact-profile-card"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -152,6 +155,7 @@ function toDraft(facts: MasterFacts): CareerDraft {
       name: cert.name,
       issuer: cert.issuer ?? "",
       date: cert.date ?? "",
+      url: cert.url ?? "",
       tags: [...(cert.tags ?? [])],
     })),
     skills: (facts.skills ?? []).map((skill) => ({
@@ -166,6 +170,78 @@ function toDraft(facts: MasterFacts): CareerDraft {
       proficiency: lang.proficiency ?? "",
     })),
   }
+}
+
+const ALL_TAGS_VALUE = "__all__"
+
+interface TagFilterOption {
+  key: string
+  label: string
+  count: number
+}
+
+function collectUniqueTags(draft: CareerDraft): TagFilterOption[] {
+  const counts = new Map<string, TagFilterOption>()
+  const collections: Array<Array<{ tags?: string[] }>> = [
+    draft.summary_facts,
+    draft.experience,
+    draft.projects,
+    draft.education,
+    draft.certifications,
+    draft.skills,
+  ]
+  for (const items of collections) {
+    for (const item of items) {
+      const seenInItem = new Set<string>()
+      for (const rawTag of item.tags ?? []) {
+        const label = rawTag.trim()
+        if (!label) continue
+        const key = label.toLowerCase()
+        if (seenInItem.has(key)) continue
+        seenInItem.add(key)
+        const existing = counts.get(key)
+        if (existing) {
+          existing.count += 1
+        } else {
+          counts.set(key, { key, label, count: 1 })
+        }
+      }
+    }
+  }
+  return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, "es"))
+}
+
+function filterIndexedByTag<T extends { tags?: string[] }>(
+  items: T[],
+  activeTag: string
+): Array<{ item: T; idx: number }> {
+  const indexed = items.map((item, idx) => ({ item, idx }))
+  if (activeTag === ALL_TAGS_VALUE) return indexed
+  return indexed.filter(({ item }) =>
+    (item.tags ?? []).some((tag) => tag.trim().toLowerCase() === activeTag)
+  )
+}
+
+function FilteredEmptyState({
+  tagLabel,
+  onClear,
+}: {
+  tagLabel: string
+  onClear: () => void
+}) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyTitle>Sin elementos con la etiqueta &quot;{tagLabel}&quot;</EmptyTitle>
+        <EmptyDescription>
+          Los demás registros de esta sección siguen intactos y se conservan al guardar.
+        </EmptyDescription>
+      </EmptyHeader>
+      <Button type="button" variant="outline" size="sm" onClick={onClear}>
+        Ver todas las etiquetas
+      </Button>
+    </Empty>
+  )
 }
 
 function ConfirmRemoveButton({
@@ -398,9 +474,12 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [saveError, setSaveError] = React.useState<string | null>(null)
   const [activeSection, setActiveSection] = React.useState<CareerSectionKey>("all")
+  const [activeTag, setActiveTag] = React.useState<string>(ALL_TAGS_VALUE)
 
   React.useEffect(() => {
     let cancelled = false
+    setLoading(true)
+    setActiveTag(ALL_TAGS_VALUE)
     fetchUserMasterFacts(user.user_id)
       .then((facts) => {
         if (cancelled) return
@@ -429,12 +508,51 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
   }, [draft, serverFacts])
 
   const livePiiHit = React.useMemo(() => (draft ? detectClientPii(draft) : null), [draft])
+  const availableTags = React.useMemo(() => (draft ? collectUniqueTags(draft) : []), [draft])
+  const effectiveTag = React.useMemo(() => {
+    if (activeTag === ALL_TAGS_VALUE) return ALL_TAGS_VALUE
+    return availableTags.some((tag) => tag.key === activeTag) ? activeTag : ALL_TAGS_VALUE
+  }, [activeTag, availableTags])
+  const activeTagLabel = React.useMemo(
+    () => availableTags.find((tag) => tag.key === effectiveTag)?.label ?? null,
+    [availableTags, effectiveTag]
+  )
+  const defaultNewTags = React.useMemo(
+    () => (activeTagLabel ? [activeTagLabel] : []),
+    [activeTagLabel]
+  )
+  const isTagFiltered = effectiveTag !== ALL_TAGS_VALUE
+
+  const filteredSummary = React.useMemo(
+    () => (draft ? filterIndexedByTag(draft.summary_facts, effectiveTag) : []),
+    [draft, effectiveTag]
+  )
+  const filteredExperience = React.useMemo(
+    () => (draft ? filterIndexedByTag(draft.experience, effectiveTag) : []),
+    [draft, effectiveTag]
+  )
+  const filteredProjects = React.useMemo(
+    () => (draft ? filterIndexedByTag(draft.projects, effectiveTag) : []),
+    [draft, effectiveTag]
+  )
+  const filteredEducation = React.useMemo(
+    () => (draft ? filterIndexedByTag(draft.education, effectiveTag) : []),
+    [draft, effectiveTag]
+  )
+  const filteredCertifications = React.useMemo(
+    () => (draft ? filterIndexedByTag(draft.certifications, effectiveTag) : []),
+    [draft, effectiveTag]
+  )
+  const filteredSkills = React.useMemo(
+    () => (draft ? filterIndexedByTag(draft.skills, effectiveTag) : []),
+    [draft, effectiveTag]
+  )
 
   const handleSave = async () => {
     if (!draft) return
     if (livePiiHit) {
       setSaveError(
-        `Detectamos un posible ${livePiiHit} en tu banco de carrera. Quitá emails y teléfonos antes de guardar: los datos de contacto del CV se configuran aparte en .env.`
+        `Detectamos un posible ${livePiiHit} en tu banco de carrera. Quitá emails y teléfonos de Mi Carrera: cargalos arriba en la tarjeta de Datos de Contacto y Redes (contact.yaml).`
       )
       return
     }
@@ -465,7 +583,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
         const lower = err.message.toLowerCase()
         if (lower.includes("pii") || lower.includes("email") || lower.includes("phone")) {
           setSaveError(
-            "No se pudo guardar porque detectamos un email o teléfono en el texto. Los datos personales de contacto van aparte en .env para proteger tu privacidad."
+            "No se pudo guardar porque detectamos un email o teléfono en el texto. Usá la tarjeta superior de Datos de Contacto y Redes (contact.yaml) para proteger tu privacidad."
           )
         } else {
           setSaveError(`Revisá los campos obligatorios antes de guardar: ${err.message}`)
@@ -487,9 +605,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
   const showSection = (key: Exclude<CareerSectionKey, "all">) =>
     activeSection === "all" || activeSection === key
 
+  const sectionCountLabel = (visible: number, total: number) =>
+    isTagFiltered ? `${visible}/${total}` : `${total}`
+
   if (loading) {
     return (
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-5">
+        <ContactProfileCard userId={user.user_id} displayName={user.display_name} />
         <Skeleton className="h-28 w-full rounded-xl" />
         <Skeleton className="h-52 w-full rounded-xl" />
         <Skeleton className="h-52 w-full rounded-xl" />
@@ -499,16 +621,21 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
 
   if (loadError || !draft) {
     return (
-      <Alert variant="destructive">
-        <AlertTriangleIcon />
-        <AlertTitle>No pudimos abrir Mi Carrera</AlertTitle>
-        <AlertDescription>{loadError ?? "No hay datos disponibles."}</AlertDescription>
-      </Alert>
+      <div className="flex flex-col gap-5">
+        <ContactProfileCard userId={user.user_id} displayName={user.display_name} />
+        <Alert variant="destructive">
+          <AlertTriangleIcon />
+          <AlertTitle>No pudimos abrir Mi Carrera</AlertTitle>
+          <AlertDescription>{loadError ?? "No hay datos disponibles."}</AlertDescription>
+        </Alert>
+      </div>
     )
   }
 
   return (
     <div className="flex flex-col gap-5">
+      <ContactProfileCard userId={user.user_id} displayName={user.display_name} />
+
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
@@ -547,11 +674,11 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
         <CardContent className="flex flex-col gap-4">
           <Alert>
             <ShieldAlertIcon />
-            <AlertTitle>Privacidad primero: cero email ni teléfono en esta pantalla</AlertTitle>
+            <AlertTitle>Privacidad primero: cero email ni teléfono en Mi Carrera</AlertTitle>
             <AlertDescription>
               Este banco se guarda en <code className="font-mono">master_facts.yaml</code>. Los
-              datos de contacto para armar CVs se leen aparte desde tu <code className="font-mono">.env</code>{" "}
-              local.
+              datos personales y redes del CV se editan arriba en la tarjeta local (
+              <code className="font-mono">contact.yaml</code>) y nunca se envían a la IA.
             </AlertDescription>
           </Alert>
 
@@ -565,7 +692,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               </AlertTitle>
               <AlertDescription>
                 {saveError ??
-                  `Quitá cualquier ${livePiiHit} de tus bloques antes de guardar. La información de contacto del CV va aparte en .env.`}
+                  `Quitá cualquier ${livePiiHit} de tus bloques antes de guardar. Cargá tus datos personales arriba en Datos de Contacto y Redes.`}
               </AlertDescription>
             </Alert>
           )}
@@ -583,26 +710,74 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
             >
               <ToggleGroupItem value="all">Todas</ToggleGroupItem>
               <ToggleGroupItem value="summary">
-                Resúmenes ({draft.summary_facts.length})
+                Resúmenes ({sectionCountLabel(filteredSummary.length, draft.summary_facts.length)})
               </ToggleGroupItem>
               <ToggleGroupItem value="experience">
-                Experiencia ({draft.experience.length})
+                Experiencia ({sectionCountLabel(filteredExperience.length, draft.experience.length)})
               </ToggleGroupItem>
               <ToggleGroupItem value="projects">
-                Proyectos ({draft.projects.length})
+                Proyectos ({sectionCountLabel(filteredProjects.length, draft.projects.length)})
               </ToggleGroupItem>
               <ToggleGroupItem value="education">
-                Educación ({draft.education.length})
+                Educación ({sectionCountLabel(filteredEducation.length, draft.education.length)})
               </ToggleGroupItem>
               <ToggleGroupItem value="certifications">
-                Certificaciones ({draft.certifications.length})
+                Certificaciones (
+                {sectionCountLabel(filteredCertifications.length, draft.certifications.length)})
               </ToggleGroupItem>
-              <ToggleGroupItem value="skills">Skills ({draft.skills.length})</ToggleGroupItem>
+              <ToggleGroupItem value="skills">
+                Skills ({sectionCountLabel(filteredSkills.length, draft.skills.length)})
+              </ToggleGroupItem>
               <ToggleGroupItem value="languages">
                 Idiomas ({draft.languages.length})
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
+
+          {availableTags.length > 0 && (
+            <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <TagIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span className="text-xs font-medium text-foreground">
+                    Filtrar por etiqueta
+                  </span>
+                  {activeTagLabel && (
+                    <Badge variant="secondary">
+                      Mostrando: {activeTagLabel} (el resto se conserva al guardar)
+                    </Badge>
+                  )}
+                </div>
+                {isTagFiltered && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setActiveTag(ALL_TAGS_VALUE)}
+                  >
+                    Limpiar filtro
+                  </Button>
+                )}
+              </div>
+              <ToggleGroup
+                value={[effectiveTag]}
+                onValueChange={(next) => {
+                  const picked = next[0]
+                  if (picked) setActiveTag(picked)
+                }}
+                variant="outline"
+                size="sm"
+                className="flex flex-wrap"
+              >
+                <ToggleGroupItem value={ALL_TAGS_VALUE}>Todas</ToggleGroupItem>
+                {availableTags.map((tag) => (
+                  <ToggleGroupItem key={tag.key} value={tag.key}>
+                    {tag.label} ({tag.count})
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -630,7 +805,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                         ...prev,
                         summary_facts: [
                           ...prev.summary_facts,
-                          { evidence_id: "", statement: "", tags: [] },
+                          { evidence_id: "", statement: "", tags: [...defaultNewTags] },
                         ],
                       }
                     : prev
@@ -651,8 +826,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
+            ) : filteredSummary.length === 0 && activeTagLabel ? (
+              <FilteredEmptyState
+                tagLabel={activeTagLabel}
+                onClear={() => setActiveTag(ALL_TAGS_VALUE)}
+              />
             ) : (
-              draft.summary_facts.map((item, idx) => (
+              filteredSummary.map(({ item, idx }) => (
                 <div
                   key={`summary-${item.evidence_id || idx}`}
                   className="flex flex-col gap-3 rounded-lg border p-4"
@@ -750,7 +930,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                             start_date: "",
                             end_date: "present",
                             location: "",
-                            tags: [],
+                            tags: [...defaultNewTags],
                             highlights: [],
                           },
                         ],
@@ -774,8 +954,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
+            ) : filteredExperience.length === 0 && activeTagLabel ? (
+              <FilteredEmptyState
+                tagLabel={activeTagLabel}
+                onClear={() => setActiveTag(ALL_TAGS_VALUE)}
+              />
             ) : (
-              draft.experience.map((exp, idx) => (
+              filteredExperience.map(({ item: exp, idx }) => (
                 <div
                   key={`exp-${exp.evidence_id || idx}`}
                   className="flex flex-col gap-4 rounded-lg border p-4"
@@ -981,7 +1166,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                             name: "",
                             summary: "",
                             url: "",
-                            tags: [],
+                            tags: [...defaultNewTags],
                             highlights: [],
                           },
                         ],
@@ -1004,8 +1189,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
+            ) : filteredProjects.length === 0 && activeTagLabel ? (
+              <FilteredEmptyState
+                tagLabel={activeTagLabel}
+                onClear={() => setActiveTag(ALL_TAGS_VALUE)}
+              />
             ) : (
-              draft.projects.map((proj, idx) => (
+              filteredProjects.map(({ item: proj, idx }) => (
                 <div
                   key={`proj-${proj.evidence_id || idx}`}
                   className="flex flex-col gap-4 rounded-lg border p-4"
@@ -1160,7 +1350,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                             area: "",
                             start_date: "",
                             end_date: "",
-                            tags: [],
+                            tags: [...defaultNewTags],
                           },
                         ],
                       }
@@ -1182,8 +1372,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
+            ) : filteredEducation.length === 0 && activeTagLabel ? (
+              <FilteredEmptyState
+                tagLabel={activeTagLabel}
+                onClear={() => setActiveTag(ALL_TAGS_VALUE)}
+              />
             ) : (
-              draft.education.map((edu, idx) => (
+              filteredEducation.map(({ item: edu, idx }) => (
                 <div
                   key={`edu-${edu.evidence_id || idx}`}
                   className="flex flex-col gap-3 rounded-lg border p-4"
@@ -1359,7 +1554,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                         ...prev,
                         certifications: [
                           ...prev.certifications,
-                          { evidence_id: "", name: "", issuer: "", date: "", tags: [] },
+                          {
+                            evidence_id: "",
+                            name: "",
+                            issuer: "",
+                            date: "",
+                            url: "",
+                            tags: [...defaultNewTags],
+                          },
                         ],
                       }
                     : prev
@@ -1380,8 +1582,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
+            ) : filteredCertifications.length === 0 && activeTagLabel ? (
+              <FilteredEmptyState
+                tagLabel={activeTagLabel}
+                onClear={() => setActiveTag(ALL_TAGS_VALUE)}
+              />
             ) : (
-              draft.certifications.map((cert, idx) => (
+              filteredCertifications.map(({ item: cert, idx }) => (
                 <div
                   key={`cert-${cert.evidence_id || idx}`}
                   className="flex flex-col gap-3 rounded-lg border p-4"
@@ -1463,6 +1670,29 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                         />
                       </Field>
                     </div>
+                    <Field>
+                      <FieldLabel htmlFor={`cert-url-${idx}`}>
+                        Link de verificación (opcional)
+                      </FieldLabel>
+                      <Input
+                        id={`cert-url-${idx}`}
+                        type="url"
+                        value={cert.url ?? ""}
+                        onChange={(event) =>
+                          setDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  certifications: prev.certifications.map((item, i) =>
+                                    i === idx ? { ...item, url: event.target.value } : item
+                                  ),
+                                }
+                              : prev
+                          )
+                        }
+                        placeholder="https://..."
+                      />
+                    </Field>
                     <ChipArrayField
                       id={`cert-tags-${idx}`}
                       label="Etiquetas"
@@ -1513,7 +1743,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                         ...prev,
                         skills: [
                           ...prev.skills,
-                          { evidence_id: "", category: "", items: [], tags: [] },
+                          { evidence_id: "", category: "", items: [], tags: [...defaultNewTags] },
                         ],
                       }
                     : prev
@@ -1534,8 +1764,13 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
+            ) : filteredSkills.length === 0 && activeTagLabel ? (
+              <FilteredEmptyState
+                tagLabel={activeTagLabel}
+                onClear={() => setActiveTag(ALL_TAGS_VALUE)}
+              />
             ) : (
-              draft.skills.map((group, idx) => (
+              filteredSkills.map(({ item: group, idx }) => (
                 <div
                   key={`skill-${group.evidence_id || idx}`}
                   className="flex flex-col gap-3 rounded-lg border p-4"

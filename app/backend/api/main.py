@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -19,6 +19,7 @@ from app.backend.api.schemas import (
     CleanupRequest,
     CleanupResponse,
     CvHallucinationErrorResponse,
+    EnrichJobResponse,
     HealthLivenessResponse,
     IngestRunRequest,
     IngestRunStatusView,
@@ -27,6 +28,8 @@ from app.backend.api.schemas import (
     KanbanApplicationItem,
     ManualOfferRequest,
     MasterFactsUpdateRequest,
+    PrepareCvOptionsRequest,
+    PrepareCvRequest,
     PrepareCvResponse,
     QaViolationView,
     RejectJobRequest,
@@ -43,9 +46,12 @@ from app.backend.api.schemas import (
 )
 from app.backend.api.service import (
     create_manual_offer_for_user,
+    enrich_job_for_user,
+    generate_track_cv_preview_pdf,
     get_job_detail,
     get_scraper_health,
     get_track_scoring_config,
+    get_user_contact,
     get_user_master_facts,
     get_verified_cv_pdf_path,
     list_applications,
@@ -58,12 +64,14 @@ from app.backend.api.service import (
     run_cleanup_for_user,
     score_single_job_for_track,
     update_track_scoring_config,
+    update_user_contact,
     update_user_master_facts,
     update_user_profile,
     upsert_application_for_job,
 )
 from app.backend.cv_engine.qa_cv_gate import CvHallucinationError
 from app.backend.cv_engine.rendercv_runner import RenderCvExecutionError
+from app.backend.ingestors import IngestorRegistry
 from app.backend.llm.hermes_client import HermesClient, HermesExecutionError, LlmPolicyError
 from app.hermes.profiles import PiiViolationError
 from app.shared.config import (
@@ -73,7 +81,7 @@ from app.shared.config import (
     load_runtime_bundle,
     load_user_bundle,
 )
-from app.shared.contracts import ApplicationStatus, MasterFacts, ScoreGrade
+from app.shared.contracts import ApplicationStatus, MasterFacts, ScoreGrade, UserContactProfile
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _RESERVED_PREFIXES = ("api", "health")
@@ -113,11 +121,12 @@ def create_app(
     pii: PiiSettings | None = None,
     client_factory: Callable[[RuntimeBundle], HermesClient] | None = None,
     ingest_manager: IngestJobManager | None = None,
+    ingestor_registry: IngestorRegistry | None = None,
     frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Create a FastAPI instance dynamically loading 0..N users and tracks without PII leakage."""
     dist_root = (frontend_dist_dir or DEFAULT_FRONTEND_DIST).resolve()
-    runner = ingest_manager or IngestJobManager()
+    runner = ingest_manager or IngestJobManager(registry=ingestor_registry)
 
     def _env() -> EnvSettings:
         return env if env is not None else EnvSettings()
@@ -133,12 +142,19 @@ def create_app(
             return client_factory(bundle)
         return HermesClient.from_bundle(bundle)
 
-    def _pdf_response(bundle: RuntimeBundle, job_id: int, track_id: str) -> FileResponse:
-        pdf_path = get_verified_cv_pdf_path(bundle, job_id=job_id, track_id=track_id)
+    def _pdf_response(
+        bundle: RuntimeBundle,
+        job_id: int,
+        track_id: str,
+        *,
+        lang: Literal["es", "en"] | None = None,
+    ) -> FileResponse:
+        pdf_path = get_verified_cv_pdf_path(bundle, job_id=job_id, track_id=track_id, lang=lang)
+        suffix = f"_{lang}" if lang else ""
         return FileResponse(
             path=pdf_path,
             media_type="application/pdf",
-            filename=f"cv_{track_id}_job_{job_id}.pdf",
+            filename=f"cv_{track_id}_job_{job_id}{suffix}.pdf",
         )
 
     fastapi_app = FastAPI(
@@ -220,6 +236,27 @@ def create_app(
             return update_user_master_facts(_bundle(user_id), update=payload)
 
     @fastapi_app.get(
+        "/api/users/{user_id}/contact",
+        response_model=UserContactProfile,
+        tags=["users", "contact"],
+    )
+    def api_get_user_contact(user_id: str) -> UserContactProfile:
+        with _http_errors():
+            return get_user_contact(_bundle(user_id))
+
+    @fastapi_app.put(
+        "/api/users/{user_id}/contact",
+        response_model=UserContactProfile,
+        tags=["users", "contact"],
+    )
+    def api_update_user_contact(
+        user_id: str,
+        payload: UserContactProfile,
+    ) -> UserContactProfile:
+        with _http_errors():
+            return update_user_contact(_bundle(user_id), contact=payload)
+
+    @fastapi_app.get(
         "/api/users/{user_id}/tracks",
         response_model=TracksListResponse,
         tags=["users", "tracks"],
@@ -227,6 +264,33 @@ def create_app(
     def api_list_user_tracks(user_id: str) -> TracksListResponse:
         with _http_errors():
             return list_track_summaries(_bundle(user_id))
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/tracks/{track_id}/cv-preview.pdf",
+        responses={
+            status.HTTP_200_OK: {
+                "content": {"application/pdf": {}},
+                "description": "Zero-cost offline RenderCV template preview PDF (no AI).",
+            }
+        },
+        tags=["users", "tracks", "cv"],
+    )
+    def api_download_user_track_cv_preview(
+        user_id: str,
+        track_id: str,
+        lang: Annotated[Literal["es", "en"] | None, Query()] = None,
+    ) -> FileResponse:
+        with _http_errors():
+            pdf_path, resolved_lang = generate_track_cv_preview_pdf(
+                _bundle(user_id),
+                track_id=track_id,
+                language=lang,
+            )
+            return FileResponse(
+                path=pdf_path,
+                media_type="application/pdf",
+                filename=f"cv_preview_{track_id}_{resolved_lang}.pdf",
+            )
 
     @fastapi_app.get(
         "/api/users/{user_id}/tracks/{track_id}/scoring",
@@ -321,6 +385,70 @@ def create_app(
             )
 
     @fastapi_app.post(
+        "/api/users/{user_id}/jobs/{job_id}/enrich",
+        response_model=EnrichJobResponse,
+        tags=["users", "jobs"],
+    )
+    def api_enrich_user_job(
+        user_id: str,
+        job_id: int,
+        track_id: Annotated[str | None, Query()] = None,
+    ) -> EnrichJobResponse:
+        with _http_errors():
+            return enrich_job_for_user(
+                _bundle(user_id),
+                job_id=job_id,
+                track_id=track_id,
+                registry=ingestor_registry,
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.post(
+        "/api/users/{user_id}/jobs/{job_id}/prepare-cv",
+        response_model=PrepareCvResponse,
+        responses={
+            status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": CvHallucinationErrorResponse},
+        },
+        tags=["users", "cv"],
+    )
+    def api_prepare_user_job_cv_bilingual(
+        user_id: str,
+        job_id: int,
+        payload: PrepareCvRequest,
+    ) -> PrepareCvResponse:
+        with _http_errors():
+            bundle = _bundle(user_id)
+            return prepare_cv_for_job_and_track(
+                bundle,
+                job_id=job_id,
+                track_id=payload.track_id,
+                language=payload.language,
+                pii=pii,
+                client=_client(bundle),
+                registry=ingestor_registry,
+                url_prefix=_user_api_prefix(user_id),
+            )
+
+    @fastapi_app.get(
+        "/api/users/{user_id}/jobs/{job_id}/cv.pdf",
+        responses={
+            status.HTTP_200_OK: {
+                "content": {"application/pdf": {}},
+                "description": "Offline Typst RenderCV PDF verified by qa_cv_gate.",
+            }
+        },
+        tags=["users", "cv"],
+    )
+    def api_download_user_job_cv_pdf(
+        user_id: str,
+        job_id: int,
+        track_id: Annotated[str, Query()],
+        lang: Annotated[Literal["es", "en"] | None, Query()] = None,
+    ) -> FileResponse:
+        with _http_errors():
+            return _pdf_response(_bundle(user_id), job_id, track_id, lang=lang)
+
+    @fastapi_app.post(
         "/api/users/{user_id}/jobs/{job_id}/reject",
         response_model=RejectJobResponse,
         tags=["users", "jobs"],
@@ -362,6 +490,7 @@ def create_app(
             return runner.start_run(
                 bundle,
                 track_id=req.track_id,
+                track_ids=req.track_ids,
                 ingestor_ids=req.ingestor_ids,
                 clean_before=req.clean_before,
                 recalculate_after=req.recalculate_after,
@@ -465,6 +594,7 @@ def create_app(
         user_id: str,
         job_id: int,
         track_id: str,
+        payload: Annotated[PrepareCvOptionsRequest | None, Body()] = None,
     ) -> PrepareCvResponse:
         with _http_errors():
             bundle = _bundle(user_id)
@@ -472,8 +602,10 @@ def create_app(
                 bundle,
                 job_id=job_id,
                 track_id=track_id,
+                language=payload.language if payload is not None else None,
                 pii=pii,
                 client=_client(bundle),
+                registry=ingestor_registry,
                 url_prefix=_user_api_prefix(user_id),
             )
 
@@ -491,9 +623,10 @@ def create_app(
         user_id: str,
         job_id: int,
         track_id: str,
+        lang: Annotated[Literal["es", "en"] | None, Query()] = None,
     ) -> FileResponse:
         with _http_errors():
-            return _pdf_response(_bundle(user_id), job_id, track_id)
+            return _pdf_response(_bundle(user_id), job_id, track_id, lang=lang)
 
     # ------------------------------------------------------------------
     # Legacy Default-User Aliases (/api/...)
@@ -589,11 +722,21 @@ def create_app(
         },
         tags=["cv"],
     )
-    def api_prepare_cv_for_job(job_id: int, track_id: str) -> PrepareCvResponse:
+    def api_prepare_cv_for_job(
+        job_id: int,
+        track_id: str,
+        payload: Annotated[PrepareCvOptionsRequest | None, Body()] = None,
+    ) -> PrepareCvResponse:
         bundle = _bundle()
         with _http_errors():
             return prepare_cv_for_job_and_track(
-                bundle, job_id=job_id, track_id=track_id, pii=pii, client=_client(bundle)
+                bundle,
+                job_id=job_id,
+                track_id=track_id,
+                language=payload.language if payload is not None else None,
+                pii=pii,
+                client=_client(bundle),
+                registry=ingestor_registry,
             )
 
     @fastapi_app.get(
@@ -606,9 +749,13 @@ def create_app(
         },
         tags=["cv"],
     )
-    def api_download_cv_pdf(job_id: int, track_id: str) -> FileResponse:
+    def api_download_cv_pdf(
+        job_id: int,
+        track_id: str,
+        lang: Annotated[Literal["es", "en"] | None, Query()] = None,
+    ) -> FileResponse:
         with _http_errors():
-            return _pdf_response(_bundle(), job_id, track_id)
+            return _pdf_response(_bundle(), job_id, track_id, lang=lang)
 
     @fastapi_app.get(
         "/api/applications", response_model=ApplicationsListResponse, tags=["applications"]

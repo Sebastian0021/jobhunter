@@ -12,6 +12,7 @@ import {
 import { CareerBankEditor } from "@/components/dashboard/career-bank-editor"
 
 import {
+  IngestLaunchDialog,
   IngestProgressDrawer,
   useLiveIngest,
 } from "@/components/dashboard/ingest-progress-drawer"
@@ -109,6 +110,7 @@ export function App() {
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
   const [usersTick, setUsersTick] = React.useState(0)
+  const [ingestDialogOpen, setIngestDialogOpen] = React.useState(false)
 
   const activeUser = React.useMemo(
     () => users.find((u) => u.user_id === selectedUserId) ?? null,
@@ -131,6 +133,14 @@ export function App() {
     set.add("manual")
     return Array.from(set).sort((a, b) => a.localeCompare(b))
   }, [health, jobs])
+
+  const availableIngestors = React.useMemo(
+    () =>
+      (health?.ingestors ?? [])
+        .map((ingestor) => ingestor.ingestor_id)
+        .sort((a, b) => a.localeCompare(b)),
+    [health]
+  )
 
   const activeDetailKey =
     activeUser && selectedJobId != null
@@ -307,6 +317,17 @@ export function App() {
     setRefreshTick((tick) => tick + 1)
   }, [])
 
+  const handleDetailUpdated = React.useCallback(
+    (updatedDetail: JobDetailResponse) => {
+      setDetailState((prev) =>
+        prev.key === activeDetailKey && updatedDetail.job.id === selectedJobId
+          ? { key: prev.key, data: updatedDetail }
+          : prev
+      )
+    },
+    [activeDetailKey, selectedJobId]
+  )
+
   const handleInspectFromKanban = (jobId: number, trackId: string) => {
     setSelectedTrackId(trackId)
     setSelectedJobId(jobId)
@@ -358,12 +379,12 @@ export function App() {
               type="button"
               size="sm"
               variant="default"
-              disabled={ingest.starting}
+              disabled={ingest.starting || (!ingest.isRunning && tracks.length === 0)}
               onClick={() => {
                 if (ingest.isRunning) {
                   ingest.setPanelOpen(true)
                 } else {
-                  void ingest.start({ trackId: selectedTrackId })
+                  setIngestDialogOpen(true)
                 }
               }}
             >
@@ -379,6 +400,15 @@ export function App() {
 
         <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6">
           <IngestProgressDrawer controller={ingest} />
+          <IngestLaunchDialog
+            open={ingestDialogOpen}
+            onOpenChange={setIngestDialogOpen}
+            tracks={tracks}
+            activeTrack={activeTrack}
+            availableIngestors={availableIngestors}
+            starting={ingest.starting}
+            onLaunch={ingest.start}
+          />
 
           {loadError && (
             <Alert variant="destructive">
@@ -491,6 +521,7 @@ export function App() {
                   selectedDetail={visibleDetail}
                   detailLoading={detailLoading}
                   onMutated={triggerRefresh}
+                  onDetailUpdated={handleDetailUpdated}
                   onManualOfferCreated={handleManualOfferCreated}
                 />
               )}

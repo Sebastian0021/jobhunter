@@ -243,6 +243,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/{user_id}/contact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get User Contact */
+        get: operations["api_get_user_contact_api_users__user_id__contact_get"];
+        /** Api Update User Contact */
+        put: operations["api_update_user_contact_api_users__user_id__contact_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{user_id}/ingest/run": {
         parameters: {
             query?: never;
@@ -322,6 +340,57 @@ export interface paths {
         get: operations["api_get_user_job_detail_api_users__user_id__jobs__job_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/cv.pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Download User Job Cv Pdf */
+        get: operations["api_download_user_job_cv_pdf_api_users__user_id__jobs__job_id__cv_pdf_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/enrich": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Enrich User Job */
+        post: operations["api_enrich_user_job_api_users__user_id__jobs__job_id__enrich_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/prepare-cv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Prepare User Job Cv Bilingual */
+        post: operations["api_prepare_user_job_cv_bilingual_api_users__user_id__jobs__job_id__prepare_cv_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -465,6 +534,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/{user_id}/tracks/{track_id}/cv-preview.pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Download User Track Cv Preview */
+        get: operations["api_download_user_track_cv_preview_api_users__user_id__tracks__track_id__cv_preview_pdf_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{user_id}/tracks/{track_id}/scoring": {
         parameters: {
             query?: never;
@@ -542,6 +628,10 @@ export interface components {
             applied_at: string | null;
             /** Cv Download Url */
             cv_download_url: string | null;
+            /** Cv Variants */
+            cv_variants: {
+                [key: string]: string;
+            };
             /** Form Answers */
             form_answers: {
                 [key: string]: string;
@@ -608,6 +698,11 @@ export interface components {
             name: string;
             /** Tags */
             tags?: string[];
+            /**
+             * Url
+             * @default
+             */
+            url: string;
         };
         /** CertificationEntryInput */
         CertificationEntryInput: {
@@ -627,6 +722,11 @@ export interface components {
             name: string;
             /** Tags */
             tags?: string[];
+            /**
+             * Url
+             * @default
+             */
+            url: string;
         };
         /** CleanupRequest */
         CleanupRequest: {
@@ -664,6 +764,12 @@ export interface components {
         };
         /** CvSettings */
         CvSettings: {
+            /**
+             * Default Language
+             * @default es
+             * @enum {string}
+             */
+            default_language: "es" | "en" | "both";
             /** Evidence Tags */
             evidence_tags?: string[];
             /**
@@ -681,6 +787,11 @@ export interface components {
              * @default classic
              */
             theme: string;
+            /**
+             * Underline Links
+             * @default true
+             */
+            underline_links: boolean;
         };
         /** EducationEntry */
         EducationEntry: {
@@ -733,6 +844,21 @@ export interface components {
             start_date: string;
             /** Tags */
             tags?: string[];
+        };
+        /** EnrichJobResponse */
+        EnrichJobResponse: {
+            detail: components["schemas"]["JobDetailResponse"];
+            /** Enriched */
+            enriched: boolean;
+            /** New Length */
+            new_length: number;
+            /** Previous Length */
+            previous_length: number;
+            /**
+             * Recalculated Matches
+             * @default 0
+             */
+            recalculated_matches: number;
         };
         /** ExperienceEntry */
         ExperienceEntry: {
@@ -801,6 +927,24 @@ export interface components {
             metrics?: string[];
             /** Text */
             text: string;
+        };
+        /** FormAnswers */
+        FormAnswers: {
+            /**
+             * Availability Note
+             * @default
+             */
+            availability_note: string;
+            /**
+             * Introduction
+             * @default
+             */
+            introduction: string;
+            /**
+             * Salary Note
+             * @default
+             */
+            salary_note: string;
         };
         /** HealthLivenessResponse */
         HealthLivenessResponse: {
@@ -899,6 +1043,8 @@ export interface components {
             recalculate_after: boolean;
             /** Track Id */
             track_id?: string | null;
+            /** Track Ids */
+            track_ids?: string[] | null;
         };
         /** IngestRunStatusView */
         IngestRunStatusView: {
@@ -936,6 +1082,8 @@ export interface components {
             total: number;
             /** Track Id */
             track_id: string | null;
+            /** Track Ids */
+            track_ids: string[] | null;
             /** User Id */
             user_id: string;
         };
@@ -1207,16 +1355,40 @@ export interface components {
             /** Summary Facts */
             summary_facts?: components["schemas"]["SummaryFactInput"][];
         };
+        /** PrepareCvOptionsRequest */
+        PrepareCvOptionsRequest: {
+            /** Language */
+            language?: ("es" | "en" | "both") | null;
+        };
+        /** PrepareCvRequest */
+        PrepareCvRequest: {
+            /**
+             * Language
+             * @default es
+             * @enum {string}
+             */
+            language: "es" | "en" | "both";
+            /** Track Id */
+            track_id: string;
+        };
         /** PrepareCvResponse */
         PrepareCvResponse: {
             application: components["schemas"]["ApplicationSummaryView"];
             /** Cv Download Url */
             cv_download_url: string;
+            /** Cv Variants */
+            cv_variants: {
+                [key: string]: string;
+            };
             /** Evidence Ids Used */
             evidence_ids_used: string[];
             /** Form Answers */
             form_answers: {
                 [key: string]: string;
+            };
+            /** Page Counts */
+            page_counts: {
+                [key: string]: number;
             };
         };
         /** ProjectEntry */
@@ -1360,6 +1532,13 @@ export interface components {
             /** Tags */
             tags?: string[];
         };
+        /** SocialNetworkEntry */
+        SocialNetworkEntry: {
+            /** Network */
+            network: string;
+            /** Url Or Handle */
+            url_or_handle: string;
+        };
         /** SummaryFact */
         SummaryFact: {
             /** Evidence Id */
@@ -1406,10 +1585,16 @@ export interface components {
         };
         /** TrackScoringConfigView */
         TrackScoringConfigView: {
+            /**
+             * Availability
+             * @default
+             */
+            availability: string;
             /** Available Ingestors */
             available_ingestors: string[];
             /** Cv Enabled */
             cv_enabled: boolean | null;
+            cv_settings: components["schemas"]["CvSettings"];
             /** Dealbreakers */
             dealbreakers: string[];
             /** Display Name */
@@ -1430,6 +1615,7 @@ export interface components {
              * @enum {string}
              */
             experience_level: "any" | "junior" | "mid" | "senior";
+            form_answers: components["schemas"]["FormAnswers"];
             /** Ingestors */
             ingestors: string[];
             /**
@@ -1442,19 +1628,30 @@ export interface components {
             locations: string[];
             /** Preferred Keywords */
             preferred_keywords: string[];
+            /**
+             * Purpose
+             * @default
+             */
+            purpose: string;
             /** Required Keywords */
             required_keywords: string[];
+            salary_expectation: components["schemas"]["SalaryExpectation"];
             /** Search Queries */
             search_queries: string[];
             /** Target Roles */
             target_roles: string[];
             /** Track Id */
             track_id: string;
+            /** Work Modes */
+            work_modes: components["schemas"]["WorkMode"][];
         };
         /** TrackScoringUpdateRequest */
         TrackScoringUpdateRequest: {
+            /** Availability */
+            availability?: string | null;
             /** Cv Enabled */
             cv_enabled?: boolean | null;
+            cv_settings?: components["schemas"]["CvSettings"] | null;
             /** Dealbreakers */
             dealbreakers?: string[];
             /** Display Name */
@@ -1463,6 +1660,7 @@ export interface components {
             enabled?: boolean | null;
             /** Experience Level */
             experience_level?: ("any" | "junior" | "mid" | "senior") | null;
+            form_answers?: components["schemas"]["FormAnswers"] | null;
             /** Ingestors */
             ingestors?: string[] | null;
             /** Is Default */
@@ -1472,12 +1670,17 @@ export interface components {
             locations?: string[];
             /** Preferred Keywords */
             preferred_keywords?: string[];
+            /** Purpose */
+            purpose?: string | null;
             /** Required Keywords */
             required_keywords?: string[];
+            salary_expectation?: components["schemas"]["SalaryExpectation"] | null;
             /** Search Queries */
             search_queries?: string[];
             /** Target Roles */
             target_roles?: string[];
+            /** Work Modes */
+            work_modes?: components["schemas"]["WorkMode"][] | null;
         };
         /** TrackScoringUpdateResponse */
         TrackScoringUpdateResponse: {
@@ -1547,6 +1750,11 @@ export interface components {
              * @default 0
              */
             pending_score_count: number;
+            /**
+             * Purpose
+             * @default
+             */
+            purpose: string;
             salary_expectation: components["schemas"]["SalaryExpectation"];
             /**
              * Scored Jobs Count
@@ -1559,6 +1767,42 @@ export interface components {
             track_id: string;
             /** Work Modes */
             work_modes: components["schemas"]["WorkMode"][];
+        };
+        /** UserContactProfile */
+        UserContactProfile: {
+            /**
+             * Email
+             * @default
+             */
+            email: string;
+            /**
+             * Full Name
+             * @default
+             */
+            full_name: string;
+            /**
+             * Location
+             * @default
+             */
+            location: string;
+            /**
+             * Phone
+             * @default
+             */
+            phone: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Social Networks */
+            social_networks?: components["schemas"]["SocialNetworkEntry"][];
+            /**
+             * Website
+             * @default
+             */
+            website: string;
         };
         /** UsersListResponse */
         UsersListResponse: {
@@ -1781,7 +2025,9 @@ export interface operations {
     };
     api_download_cv_pdf_api_jobs__job_id__tracks__track_id__cv_pdf_get: {
         parameters: {
-            query?: never;
+            query?: {
+                lang?: ("es" | "en") | null;
+            };
             header?: never;
             path: {
                 job_id: number;
@@ -1822,7 +2068,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PrepareCvOptionsRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2119,6 +2369,72 @@ export interface operations {
             };
         };
     };
+    api_get_user_contact_api_users__user_id__contact_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserContactProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_update_user_contact_api_users__user_id__contact_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserContactProfile"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserContactProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     api_start_user_ingest_api_users__user_id__ingest_run_post: {
         parameters: {
             query?: never;
@@ -2293,6 +2609,112 @@ export interface operations {
             };
         };
     };
+    api_download_user_job_cv_pdf_api_users__user_id__jobs__job_id__cv_pdf_get: {
+        parameters: {
+            query: {
+                lang?: ("es" | "en") | null;
+                track_id: string;
+            };
+            header?: never;
+            path: {
+                job_id: number;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Offline Typst RenderCV PDF verified by qa_cv_gate. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_enrich_user_job_api_users__user_id__jobs__job_id__enrich_post: {
+        parameters: {
+            query?: {
+                track_id?: string | null;
+            };
+            header?: never;
+            path: {
+                job_id: number;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrichJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_prepare_user_job_cv_bilingual_api_users__user_id__jobs__job_id__prepare_cv_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepareCvRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrepareCvResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CvHallucinationErrorResponse"];
+                };
+            };
+        };
+    };
     api_reject_user_job_api_users__user_id__jobs__job_id__reject_post: {
         parameters: {
             query?: never;
@@ -2368,7 +2790,9 @@ export interface operations {
     };
     api_download_user_cv_pdf_api_users__user_id__jobs__job_id__tracks__track_id__cv_pdf_get: {
         parameters: {
-            query?: never;
+            query?: {
+                lang?: ("es" | "en") | null;
+            };
             header?: never;
             path: {
                 job_id: number;
@@ -2411,7 +2835,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PrepareCvOptionsRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2585,6 +3013,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TracksListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_download_user_track_cv_preview_api_users__user_id__tracks__track_id__cv_preview_pdf_get: {
+        parameters: {
+            query?: {
+                lang?: ("es" | "en") | null;
+            };
+            header?: never;
+            path: {
+                track_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zero-cost offline RenderCV template preview PDF (no AI). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "application/pdf": unknown;
                 };
             };
             /** @description Validation Error */

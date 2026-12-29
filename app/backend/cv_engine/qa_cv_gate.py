@@ -139,6 +139,49 @@ def _check_immutable_pair(
         )
 
 
+def _check_translatable_or_immutable(
+    actual: str,
+    expected: str,
+    field_path: str,
+    violations: list[QaViolation],
+    *,
+    allow_translation: bool,
+    allow_blank_actual: bool = False,
+) -> None:
+    if not allow_translation:
+        _check_immutable_pair(
+            actual,
+            expected,
+            field_path,
+            violations,
+            allow_blank_actual=allow_blank_actual,
+        )
+        return
+    norm_actual = _norm_ws(actual)
+    norm_expected = _norm_ws(expected)
+    if not norm_expected:
+        if norm_actual:
+            violations.append(
+                QaViolation(
+                    code="IMMUTABLE_FIELD_MUTATED",
+                    field_path=field_path,
+                    message=f"Field is empty in master_facts; cannot invent {norm_actual!r}.",
+                )
+            )
+        return
+    if not norm_actual:
+        if not allow_blank_actual:
+            violations.append(
+                QaViolation(
+                    code="IMMUTABLE_FIELD_MUTATED",
+                    field_path=field_path,
+                    message=f"Expected non-empty translation for {norm_expected!r}, got blank.",
+                )
+            )
+        return
+    _check_text_metrics(actual, extract_numeric_tokens(expected), field_path, violations)
+
+
 def _check_text_metrics(
     claim_text: str,
     allowed_tokens: set[str],
@@ -226,6 +269,8 @@ def validate_tailored_cv(
     draft: TailoredCvDraft,
     master_facts: MasterFacts,
     track: TrackProfile,
+    *,
+    allow_translation: bool = False,
 ) -> QaGateReport:
     """Validate a TailoredCvDraft deterministically against MasterFacts and TrackProfile."""
     violations: list[QaViolation] = []
@@ -260,7 +305,9 @@ def validate_tailored_cv(
             )
         )
 
+    allowed_form_numbers = _collect_track_and_facts_numeric_universe(master_facts, track)
     _check_no_pii(draft.headline, "headline", violations)
+    _check_text_metrics(draft.headline, allowed_form_numbers, "headline", violations)
 
     # 1. Summary claims
     summary_map = {s.evidence_id: s for s in master_facts.summary_facts}
@@ -306,16 +353,23 @@ def validate_tailored_cv(
         _check_immutable_pair(
             exp_item.organization, src_exp.organization, f"{path}.organization", violations
         )
-        _check_immutable_pair(exp_item.role, src_exp.role, f"{path}.role", violations)
+        _check_translatable_or_immutable(
+            exp_item.role,
+            src_exp.role,
+            f"{path}.role",
+            violations,
+            allow_translation=allow_translation,
+        )
         _check_immutable_pair(
             exp_item.start_date, src_exp.start_date, f"{path}.start_date", violations
         )
         _check_immutable_pair(exp_item.end_date, src_exp.end_date, f"{path}.end_date", violations)
-        _check_immutable_pair(
+        _check_translatable_or_immutable(
             exp_item.location,
             src_exp.location,
             f"{path}.location",
             violations,
+            allow_translation=allow_translation,
             allow_blank_actual=True,
         )
         _validate_highlights(exp_item.highlights, src_exp.highlights, path, violations)
@@ -360,6 +414,7 @@ def validate_tailored_cv(
         path = f"education[{i}]"
         _check_no_pii(edu_item.institution, f"{path}.institution", violations)
         _check_no_pii(edu_item.degree, f"{path}.degree", violations)
+        _check_no_pii(edu_item.area, f"{path}.area", violations)
         src_edu = edu_map.get(edu_item.evidence_id)
         if src_edu is None:
             violations.append(
@@ -374,12 +429,19 @@ def validate_tailored_cv(
         _check_immutable_pair(
             edu_item.institution, src_edu.institution, f"{path}.institution", violations
         )
-        _check_immutable_pair(edu_item.degree, src_edu.degree, f"{path}.degree", violations)
-        _check_immutable_pair(
+        _check_translatable_or_immutable(
+            edu_item.degree,
+            src_edu.degree,
+            f"{path}.degree",
+            violations,
+            allow_translation=allow_translation,
+        )
+        _check_translatable_or_immutable(
             edu_item.area,
             src_edu.area,
             f"{path}.area",
             violations,
+            allow_translation=allow_translation,
             allow_blank_actual=True,
         )
         _check_immutable_pair(
@@ -391,6 +453,7 @@ def validate_tailored_cv(
     skill_map = {s.evidence_id: s for s in master_facts.skills}
     for i, grp in enumerate(draft.skills):
         path = f"skills[{i}]"
+        _check_no_pii(grp.category, f"{path}.category", violations)
         src_grp = skill_map.get(grp.evidence_id)
         if src_grp is None:
             violations.append(
@@ -402,6 +465,12 @@ def validate_tailored_cv(
             )
             continue
         _check_tags_for_track(src_grp.tags, track_tags, src_grp.evidence_id, path, violations)
+        _check_text_metrics(
+            grp.category,
+            extract_numeric_tokens(src_grp.category),
+            f"{path}.category",
+            violations,
+        )
         allowed_skills = {_norm_ws(item).lower() for item in src_grp.items if item.strip()}
         for j, skill_item in enumerate(grp.items):
             _check_no_pii(skill_item, f"{path}.items[{j}]", violations)
@@ -422,6 +491,7 @@ def validate_tailored_cv(
     for i, cert_item in enumerate(draft.certifications):
         path = f"certifications[{i}]"
         _check_no_pii(cert_item.name, f"{path}.name", violations)
+        _check_no_pii(cert_item.url, f"{path}.url", violations)
         src_cert = cert_map.get(cert_item.evidence_id)
         if src_cert is None:
             violations.append(
@@ -433,14 +503,29 @@ def validate_tailored_cv(
             )
             continue
         _check_tags_for_track(src_cert.tags, track_tags, src_cert.evidence_id, path, violations)
-        _check_immutable_pair(cert_item.name, src_cert.name, f"{path}.name", violations)
+        _check_translatable_or_immutable(
+            cert_item.name,
+            src_cert.name,
+            f"{path}.name",
+            violations,
+            allow_translation=allow_translation,
+        )
         _check_immutable_pair(cert_item.issuer, src_cert.issuer, f"{path}.issuer", violations)
         _check_immutable_pair(cert_item.date, src_cert.date, f"{path}.date", violations)
+        _check_immutable_pair(
+            cert_item.url,
+            src_cert.url,
+            f"{path}.url",
+            violations,
+            allow_blank_actual=True,
+        )
 
     # 7. Languages
     lang_map = {lang.evidence_id: lang for lang in master_facts.languages}
     for i, lang_item in enumerate(draft.languages):
         path = f"languages[{i}]"
+        _check_no_pii(lang_item.language, f"{path}.language", violations)
+        _check_no_pii(lang_item.proficiency, f"{path}.proficiency", violations)
         src_lang = lang_map.get(lang_item.evidence_id)
         if src_lang is None:
             violations.append(
@@ -451,13 +536,22 @@ def validate_tailored_cv(
                 )
             )
             continue
-        _check_immutable_pair(lang_item.language, src_lang.language, f"{path}.language", violations)
-        _check_immutable_pair(
-            lang_item.proficiency, src_lang.proficiency, f"{path}.proficiency", violations
+        _check_translatable_or_immutable(
+            lang_item.language,
+            src_lang.language,
+            f"{path}.language",
+            violations,
+            allow_translation=allow_translation,
+        )
+        _check_translatable_or_immutable(
+            lang_item.proficiency,
+            src_lang.proficiency,
+            f"{path}.proficiency",
+            violations,
+            allow_translation=allow_translation,
         )
 
     # 8. Copyable form answers (PII check + grounded numbers check)
-    allowed_form_numbers = _collect_track_and_facts_numeric_universe(master_facts, track)
     for key, val in draft.form_answers.items():
         fpath = f"form_answers.{key}"
         _check_no_pii(val, fpath, violations)
@@ -470,9 +564,16 @@ def assert_tailored_cv_valid(
     draft: TailoredCvDraft,
     master_facts: MasterFacts,
     track: TrackProfile,
+    *,
+    allow_translation: bool = False,
 ) -> QaGateReport:
     """Run validate_tailored_cv and raise CvHallucinationError (fail-closed) on any violation."""
-    report = validate_tailored_cv(draft, master_facts, track)
+    report = validate_tailored_cv(
+        draft,
+        master_facts,
+        track,
+        allow_translation=allow_translation,
+    )
     if not report.passed:
         raise CvHallucinationError(report.violations)
     return report
@@ -500,12 +601,22 @@ def main(argv: list[str] | None = None) -> int:
         "--master-facts", type=Path, required=True, help="Path to master_facts.yaml"
     )
     parser.add_argument("--track", type=Path, required=True, help="Path to track <slug>.yaml")
+    parser.add_argument(
+        "--allow-translation",
+        action="store_true",
+        help="Allow translating descriptive labels while enforcing immutable facts and metrics",
+    )
     args = parser.parse_args(argv)
 
     draft, master_facts, track = load_draft_facts_and_track(
         args.draft, args.master_facts, args.track
     )
-    report = validate_tailored_cv(draft, master_facts, track)
+    report = validate_tailored_cv(
+        draft,
+        master_facts,
+        track,
+        allow_translation=args.allow_translation,
+    )
     print(report.to_json())
     return 0 if report.passed else 2
 

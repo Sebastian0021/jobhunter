@@ -42,6 +42,7 @@ import {
   CLOSED_KANBAN_STATUSES,
   formatShortDate,
   gradeBadgeVariant,
+  resolveCvPdfLinks,
 } from "@/lib/format"
 
 interface KanbanBoardProps {
@@ -169,10 +170,11 @@ export function KanbanBoard({
                   {columnItems.map((item) => {
                     const cardKey = `${item.job.id}:${item.application.track_id}`
                     const isBusy = updatingKey === cardKey
-                    const pdfUrl = item.application.has_cv_pdf
+                    const fallbackPdfUrl = item.application.has_cv_pdf
                       ? (item.application.cv_download_url ??
                         getUserCvPdfUrl(userId, item.job.id, item.application.track_id))
                       : null
+                    const pdfLinks = resolveCvPdfLinks(item.application, fallbackPdfUrl)
 
                     return (
                       <Card key={cardKey} size="sm">
@@ -240,18 +242,19 @@ export function KanbanBoard({
                               item.application.applied_at ?? item.application.updated_at
                             )}
                           </span>
-                          <div className="flex items-center gap-1">
-                            {pdfUrl && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {pdfLinks.map((variant) => (
                               <Button
+                                key={variant.lang}
                                 size="xs"
                                 variant="ghost"
-                                render={<a href={pdfUrl} target="_blank" rel="noreferrer" />}
+                                render={<a href={variant.url} target="_blank" rel="noreferrer" />}
                                 nativeButton={false}
                               >
                                 <FileDownIcon data-icon="inline-start" />
-                                PDF
+                                {variant.label ? `PDF ${variant.label}` : "PDF"}
                               </Button>
-                            )}
+                            ))}
                             <Button
                               size="xs"
                               variant="ghost"

@@ -39,6 +39,7 @@ class _UserIngestRun:
     status: Literal["idle", "running", "completed", "error"]
     started_at: datetime
     track_id: str | None = None
+    track_ids: list[str] | None = None
     ingestor_ids: list[str] | None = None
     finished_at: datetime | None = None
     error_message: str | None = None
@@ -84,6 +85,7 @@ class _UserIngestRun:
                 started_at=self.started_at,
                 finished_at=self.finished_at,
                 track_id=self.track_id,
+                track_ids=list(self.track_ids) if self.track_ids is not None else None,
                 ingestor_ids=list(self.ingestor_ids) if self.ingestor_ids is not None else None,
                 current=last_event.current if last_event else 0,
                 total=last_event.total if last_event else 0,
@@ -114,13 +116,32 @@ class IngestJobManager:
         bundle: RuntimeBundle,
         *,
         track_id: str | None = None,
+        track_ids: list[str] | None = None,
         ingestor_ids: list[str] | None = None,
         clean_before: bool = True,
         recalculate_after: bool = True,
     ) -> IngestRunStatusView:
+        cleaned_track_ids: list[str] | None = None
+        if track_ids is not None:
+            cleaned_track_ids = list(
+                dict.fromkeys(item.strip() for item in track_ids if item.strip())
+            )
+            if not cleaned_track_ids:
+                msg = "track_ids cannot be empty"
+                raise ValueError(msg)
+            for tid in cleaned_track_ids:
+                if tid not in bundle.tracks:
+                    msg = f"Unknown track_id {tid!r}"
+                    raise KeyError(msg)
         if track_id is not None and track_id not in bundle.tracks:
             msg = f"Unknown track_id {track_id!r}"
             raise KeyError(msg)
+        if (
+            track_id is not None
+            and cleaned_track_ids is not None
+            and track_id not in cleaned_track_ids
+        ):
+            cleaned_track_ids.append(track_id)
 
         cleaned_ingestors = (
             [item.strip() for item in ingestor_ids if item.strip()]
@@ -139,6 +160,7 @@ class IngestJobManager:
                 status="running",
                 started_at=datetime.now(UTC),
                 track_id=track_id,
+                track_ids=cleaned_track_ids,
                 ingestor_ids=cleaned_ingestors,
             )
             self._runs[user_id] = run
@@ -168,6 +190,7 @@ class IngestJobManager:
                     registry=self._registry,
                     only_ingestors=cleaned_ingestors,
                     track_id=track_id,
+                    track_ids=cleaned_track_ids,
                     clean_before=clean_before,
                     recalculate_after=recalculate_after,
                     on_event=_on_event,

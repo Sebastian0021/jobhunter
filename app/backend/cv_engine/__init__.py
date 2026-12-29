@@ -9,26 +9,32 @@ from app.backend.cv_engine.qa_cv_gate import (
     validate_tailored_cv,
 )
 from app.backend.cv_engine.rendercv_runner import (
+    PreparedCvBundle,
     RenderCvExecutionError,
     RenderedCvArtifact,
     build_rendercv_yaml_dict,
+    count_pdf_pages,
     normalize_rendercv_locale,
     prepare_tailored_cv_for_job,
+    render_template_preview_pdf,
     render_validated_cv_pdf,
     resolve_rendercv_theme,
 )
 
 __all__ = [
     "CvHallucinationError",
+    "PreparedCvBundle",
     "QaGateReport",
     "QaViolation",
     "RenderCvExecutionError",
     "RenderedCvArtifact",
     "assert_tailored_cv_valid",
     "build_rendercv_yaml_dict",
+    "count_pdf_pages",
     "extract_numeric_tokens",
     "normalize_rendercv_locale",
     "prepare_tailored_cv_for_job",
+    "render_template_preview_pdf",
     "render_validated_cv_pdf",
     "resolve_rendercv_theme",
     "validate_tailored_cv",

@@ -3,29 +3,51 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import parse_qs, urlparse
 
 import yaml
+from pydantic import ValidationError
+from rendercv.schema.models.cv.custom_connection import CustomConnection
+from rendercv.schema.models.cv.cv import Cv
+from rendercv.schema.models.cv.social_network import SocialNetwork, available_social_networks
 from rendercv.schema.models.design.built_in_design import available_themes
 from rendercv.schema.models.locale.locale import available_locales
 
 from app.backend.cv_engine.qa_cv_gate import assert_tailored_cv_valid, load_draft_facts_and_track
-from app.backend.llm.hermes_client import HermesClient, row_to_job_offer
-from app.shared.config import PiiSettings, RuntimeBundle, load_pii_for_user
+from app.backend.llm.hermes_client import (
+    HermesClient,
+    _mock_tailor_cv,
+    filter_facts_for_track,
+    row_to_job_offer,
+)
+from app.shared.config import (
+    EnvSettings,
+    PiiSettings,
+    RuntimeBundle,
+    load_pii_for_user,
+    load_user_contact,
+)
 from app.shared.contracts import (
     ApplicationStatus,
+    CvLanguageOption,
+    JobOffer,
     MasterFacts,
+    SocialNetworkEntry,
     TailoredCertificationItem,
     TailoredCvDraft,
     TrackProfile,
+    UserContactProfile,
 )
 from app.shared.db import init_db, write_transaction
 
@@ -56,6 +78,19 @@ _ISO_TO_RENDERCV_LOCALE: dict[str, str] = {
 }
 _VALID_LOCALES = frozenset(available_locales)
 _VALID_THEMES = frozenset(available_themes)
+_SOCIAL_NETWORK_CANONICAL: dict[str, str] = {
+    name.lower(): name for name in available_social_networks
+}
+_SOCIAL_NETWORK_CANONICAL.update(
+    {
+        "twitter": "X",
+        "x (twitter)": "X",
+        "stack overflow": "StackOverflow",
+        "google scholar": "Google Scholar",
+        "leet code": "Leetcode",
+        "research gate": "ResearchGate",
+    }
+)
 _PRESERVED_ADVANCED_STATUSES = frozenset(
     {
         ApplicationStatus.APPLIED.value,
@@ -66,6 +101,97 @@ _PRESERVED_ADVANCED_STATUSES = frozenset(
         ApplicationStatus.ARCHIVED.value,
     }
 )
+_PDF_PAGES_DICT_RE = re.compile(
+    rb"<<(?:(?!<<|>>).)*?/Type\s*/Pages\b(?:(?!<<|>>).)*?>>",
+    re.DOTALL,
+)
+_PDF_COUNT_RE = re.compile(rb"/Count\s+(\d+)")
+_PDF_PAGE_OBJ_RE = re.compile(rb"/Type\s*/Page(?![A-Za-z0-9_])")
+
+_SPANISH_SECTION_TITLES: dict[str, str] = {
+    "summary": "Perfil",
+    "experience": "Experiencia",
+    "projects": "Proyectos",
+    "education": "Educación",
+    "skills": "Habilidades",
+    "certifications": "Certificaciones",
+    "languages": "Idiomas",
+}
+
+_COMPACT_DESIGN_PRESETS: dict[int, dict[str, Any]] = {
+    1: {
+        "page": {
+            "top_margin": "0.45in",
+            "bottom_margin": "0.45in",
+            "left_margin": "0.5in",
+            "right_margin": "0.5in",
+            "show_footer": False,
+            "show_top_note": False,
+        },
+        "typography": {
+            "line_spacing": "0.45em",
+            "font_size": {
+                "body": "9pt",
+                "name": "22pt",
+                "headline": "9pt",
+                "connections": "8.5pt",
+                "section_titles": "1.2em",
+            },
+        },
+        "header": {
+            "space_below_name": "0.3cm",
+            "space_below_headline": "0.2cm",
+            "space_below_connections": "0.3cm",
+        },
+        "section_titles": {
+            "space_above": "0.3cm",
+            "space_below": "0.15cm",
+        },
+        "sections": {
+            "space_between_regular_entries": "0.6em",
+            "space_between_text_based_entries": "0.15em",
+        },
+    },
+    2: {
+        "page": {
+            "top_margin": "0.3in",
+            "bottom_margin": "0.3in",
+            "left_margin": "0.4in",
+            "right_margin": "0.4in",
+            "show_footer": False,
+            "show_top_note": False,
+        },
+        "typography": {
+            "line_spacing": "0.35em",
+            "font_size": {
+                "body": "8pt",
+                "name": "18pt",
+                "headline": "8.5pt",
+                "connections": "8pt",
+                "section_titles": "1.1em",
+            },
+        },
+        "header": {
+            "space_below_name": "0.2cm",
+            "space_below_headline": "0.15cm",
+            "space_below_connections": "0.2cm",
+        },
+        "section_titles": {
+            "space_above": "0.2cm",
+            "space_below": "0.1cm",
+        },
+        "sections": {
+            "space_between_regular_entries": "0.35em",
+            "space_between_text_based_entries": "0.1em",
+        },
+        "entries": {
+            "highlights": {
+                "space_above": "0cm",
+                "space_between_items": "0cm",
+            },
+        },
+    },
+}
 
 
 class RenderCvExecutionError(RuntimeError):
@@ -78,10 +204,51 @@ class RenderedCvArtifact:
     pdf_path: Path
     form_answers: dict[str, str]
     evidence_ids_used: list[str]
+    page_count: int = 1
+
+
+@dataclass(frozen=True)
+class PreparedCvBundle:
+    track_id: str
+    pdf_path: Path
+    form_answers: dict[str, str]
+    evidence_ids_used: list[str]
+    page_count: int = 1
+    variants: dict[str, RenderedCvArtifact] = field(default_factory=dict)
+
+    @property
+    def page_counts(self) -> dict[str, int]:
+        return {lang: art.page_count for lang, art in self.variants.items()}
+
+    @property
+    def cv_variants(self) -> dict[str, str]:
+        return {lang: str(art.pdf_path) for lang, art in self.variants.items()}
 
 
 def _utc_iso_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def count_pdf_pages(pdf_path: Path) -> int:
+    """Count pages of a generated PDF file without heavyweight external PDF dependencies."""
+    if not pdf_path.is_file():
+        msg = f"PDF file not found for page counting: {pdf_path}"
+        raise RenderCvExecutionError(msg)
+    data = pdf_path.read_bytes()
+    if data[:5] != b"%PDF-":
+        msg = f"Invalid PDF header in {pdf_path}"
+        raise RenderCvExecutionError(msg)
+
+    pages_counts: list[int] = []
+    for block in _PDF_PAGES_DICT_RE.findall(data):
+        match = _PDF_COUNT_RE.search(block)
+        if match:
+            pages_counts.append(int(match.group(1)))
+    if pages_counts:
+        return max(pages_counts)
+
+    direct_pages = len(_PDF_PAGE_OBJ_RE.findall(data))
+    return direct_pages if direct_pages > 0 else 1
 
 
 def normalize_rendercv_locale(raw_locale: str) -> str | None:
@@ -112,12 +279,118 @@ def resolve_rendercv_theme(raw_theme: str) -> str:
 
 
 def _format_certification_bullet(item: TailoredCertificationItem) -> str:
-    parts = [item.name.strip()]
+    clean_name = item.name.strip()
+    clean_url = item.url.strip()
+    title_part = f"[{clean_name}]({clean_url})" if clean_url else clean_name
+    parts = [title_part]
     if item.issuer.strip():
         parts.append(f"— {item.issuer.strip()}")
     if item.date.strip():
         parts.append(f"({item.date.strip()})")
     return " ".join(parts)
+
+
+def _extract_social_username(canonical_network: str, raw_value: str) -> str:
+    cleaned = raw_value.strip()
+    if not cleaned:
+        return ""
+    if "://" in cleaned or cleaned.lower().startswith("www."):
+        parsed = urlparse(cleaned if "://" in cleaned else f"https://{cleaned}")
+        if canonical_network == "Google Scholar":
+            user_param = parse_qs(parsed.query).get("user", [])
+            if user_param:
+                return user_param[0].strip()
+        if canonical_network == "Mastodon" and parsed.netloc:
+            path_user = parsed.path.strip("/").lstrip("@")
+            if path_user:
+                return f"@{path_user}@{parsed.netloc}"
+        path = parsed.path.strip("/")
+        if canonical_network == "StackOverflow":
+            if path.lower().startswith("users/"):
+                return path[6:].strip("/")
+            return path
+        if canonical_network == "LinkedIn":
+            for prefix in ("in/", "pub/"):
+                if path.lower().startswith(prefix):
+                    return path[len(prefix) :].strip("/")
+            return path
+        for prefix in ("u/", "user/", "users/", "profile/", "name/"):
+            if path.lower().startswith(prefix):
+                path = path[len(prefix) :].strip("/")
+                break
+        cleaned = path
+
+    if canonical_network != "Mastodon":
+        cleaned = cleaned.lstrip("@")
+    return cleaned.strip("/")
+
+
+def _normalize_custom_connection(network: str, raw_value: str) -> dict[str, Any] | None:
+    label = network.strip()
+    value = raw_value.strip()
+    if not label or not value:
+        return None
+    candidate_url: str | None = None
+    if value.startswith(("http://", "https://")):
+        candidate_url = value
+    elif "." in value and " " not in value:
+        candidate_url = f"https://{value}"
+
+    if candidate_url is not None:
+        try:
+            validated = CustomConnection.model_validate(
+                {
+                    "fontawesome_icon": "globe",
+                    "placeholder": label,
+                    "url": candidate_url,
+                }
+            )
+            return {
+                "fontawesome_icon": validated.fontawesome_icon,
+                "placeholder": validated.placeholder,
+                "url": str(validated.url).rstrip("/")
+                if candidate_url.endswith("/") is False
+                else str(validated.url),
+            }
+        except ValidationError:
+            pass
+
+    fallback = CustomConnection.model_validate(
+        {
+            "fontawesome_icon": "globe",
+            "placeholder": f"{label}: {value}",
+            "url": None,
+        }
+    )
+    return {
+        "fontawesome_icon": fallback.fontawesome_icon,
+        "placeholder": fallback.placeholder,
+        "url": None,
+    }
+
+
+def _build_contact_connections(
+    entries: list[SocialNetworkEntry],
+) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+    valid_socials: list[dict[str, str]] = []
+    custom_connections: list[dict[str, Any]] = []
+    for entry in entries:
+        net_key = entry.network.strip().lower()
+        canonical = _SOCIAL_NETWORK_CANONICAL.get(net_key)
+        if canonical is not None:
+            username = _extract_social_username(canonical, entry.url_or_handle)
+            try:
+                validated = SocialNetwork.model_validate(
+                    {"network": canonical, "username": username}
+                )
+                valid_socials.append({"network": validated.network, "username": validated.username})
+                continue
+            except ValidationError:
+                pass
+        custom = _normalize_custom_connection(entry.network, entry.url_or_handle)
+        if custom is not None:
+            custom_connections.append(custom)
+    return valid_socials, custom_connections
 
 
 def _collect_draft_evidence_ids(draft: TailoredCvDraft) -> list[str]:
@@ -136,17 +409,97 @@ def _collect_draft_evidence_ids(draft: TailoredCvDraft) -> list[str]:
     return ids
 
 
+def _section_title(canonical_key: str, resolved_locale: str | None) -> str:
+    if resolved_locale == "spanish":
+        return _SPANISH_SECTION_TITLES.get(canonical_key, canonical_key)
+    return canonical_key
+
+
+def _make_text_custom_connection(fontawesome_icon: str, placeholder: str) -> dict[str, Any]:
+    validated = CustomConnection.model_validate(
+        {
+            "fontawesome_icon": fontawesome_icon,
+            "placeholder": placeholder,
+            "url": None,
+        }
+    )
+    return {
+        "fontawesome_icon": validated.fontawesome_icon,
+        "placeholder": validated.placeholder,
+        "url": None,
+    }
+
+
+def _prepare_safe_rendercv_pii(pii: PiiSettings) -> tuple[list[str], list[dict[str, Any]]]:
+    """Validate/normalize PII against RenderCV Cv; degrade invalid fields to CustomConnection."""
+    cli_args: list[str] = []
+    fallback_connections: list[dict[str, Any]] = []
+
+    if pii.candidate_full_name.strip():
+        cli_args.extend(["--cv.name", pii.candidate_full_name.strip()])
+    if pii.candidate_location.strip():
+        cli_args.extend(["--cv.location", pii.candidate_location.strip()])
+
+    email = pii.candidate_email.strip()
+    if email:
+        try:
+            Cv.model_validate({"name": "Candidate", "email": email})
+            cli_args.extend(["--cv.email", email])
+        except ValidationError:
+            fallback_connections.append(_make_text_custom_connection("envelope", email))
+
+    phone = pii.candidate_phone.strip()
+    if phone:
+        try:
+            Cv.model_validate({"name": "Candidate", "phone": phone})
+            cli_args.extend(["--cv.phone", phone])
+        except ValidationError:
+            fallback_connections.append(_make_text_custom_connection("phone", phone))
+
+    website = pii.candidate_website.strip()
+    if website:
+        candidate_url: str | None = None
+        if website.startswith(("http://", "https://")):
+            candidate_url = website
+        elif "." in website and " " not in website:
+            candidate_url = f"https://{website}"
+
+        validated_website: str | None = None
+        if candidate_url is not None:
+            try:
+                Cv.model_validate({"name": "Candidate", "website": candidate_url})
+                validated_website = candidate_url
+            except ValidationError:
+                validated_website = None
+
+        if validated_website is not None:
+            cli_args.extend(["--cv.website", validated_website])
+        else:
+            fallback_connections.append(_make_text_custom_connection("globe", website))
+
+    return cli_args, fallback_connections
+
+
 def build_rendercv_yaml_dict(
     draft: TailoredCvDraft,
     track: TrackProfile,
     *,
     default_locale: str = "",
+    target_language: Literal["es", "en"] | None = None,
+    contact: UserContactProfile | None = None,
+    extra_custom_connections: list[dict[str, Any]] | None = None,
+    compact_level: int = 0,
 ) -> dict[str, Any]:
-    """Build a 100% PII-free RenderCV v2 YAML mapping from a validated TailoredCvDraft."""
+    """Build a RenderCV v2 YAML mapping from a validated TailoredCvDraft."""
+    resolved_locale = normalize_rendercv_locale(
+        target_language or track.cv_settings.locale or default_locale
+    )
     sections: dict[str, Any] = {}
 
     if draft.summary:
-        sections["summary"] = [claim.text for claim in draft.summary]
+        sections[_section_title("summary", resolved_locale)] = [
+            claim.text for claim in draft.summary
+        ]
 
     if draft.experience:
         exp_entries: list[dict[str, Any]] = []
@@ -162,19 +515,22 @@ def build_rendercv_yaml_dict(
             if exp.highlights:
                 entry["highlights"] = [hl.text for hl in exp.highlights]
             exp_entries.append(entry)
-        sections["experience"] = exp_entries
+        sections[_section_title("experience", resolved_locale)] = exp_entries
 
     if draft.projects:
         proj_entries: list[dict[str, Any]] = []
         for proj in draft.projects:
-            p_entry: dict[str, Any] = {"name": proj.name}
-            summary_parts = [s for s in (proj.summary.strip(), proj.url.strip()) if s]
-            if summary_parts:
-                p_entry["summary"] = " — ".join(summary_parts)
+            clean_name = proj.name.strip()
+            clean_url = proj.url.strip()
+            p_entry: dict[str, Any] = {
+                "name": f"[{clean_name}]({clean_url})" if clean_url else clean_name
+            }
+            if proj.summary.strip():
+                p_entry["summary"] = proj.summary.strip()
             if proj.highlights:
                 p_entry["highlights"] = [hl.text for hl in proj.highlights]
             proj_entries.append(p_entry)
-        sections["projects"] = proj_entries
+        sections[_section_title("projects", resolved_locale)] = proj_entries
 
     if draft.education:
         edu_entries: list[dict[str, Any]] = []
@@ -190,7 +546,7 @@ def build_rendercv_yaml_dict(
             if edu.end_date.strip():
                 e_entry["end_date"] = edu.end_date.strip()
             edu_entries.append(e_entry)
-        sections["education"] = edu_entries
+        sections[_section_title("education", resolved_locale)] = edu_entries
 
     skill_lines = [
         {"label": grp.category, "details": ", ".join(grp.items)}
@@ -198,15 +554,15 @@ def build_rendercv_yaml_dict(
         if grp.items
     ]
     if skill_lines:
-        sections["skills"] = skill_lines
+        sections[_section_title("skills", resolved_locale)] = skill_lines
 
     if draft.certifications:
-        sections["certifications"] = [
+        sections[_section_title("certifications", resolved_locale)] = [
             {"bullet": _format_certification_bullet(cert)} for cert in draft.certifications
         ]
 
     if draft.languages:
-        sections["languages"] = [
+        sections[_section_title("languages", resolved_locale)] = [
             {"label": lang.language, "details": lang.proficiency.strip() or "—"}
             for lang in draft.languages
         ]
@@ -218,11 +574,32 @@ def build_rendercv_yaml_dict(
     if draft.headline.strip():
         cv_block["headline"] = draft.headline.strip()
 
+    all_custom_connections: list[dict[str, Any]] = list(extra_custom_connections or [])
+    if contact is not None and contact.social_networks:
+        valid_socials, custom_connections = _build_contact_connections(contact.social_networks)
+        if valid_socials:
+            cv_block["social_networks"] = valid_socials
+        all_custom_connections.extend(custom_connections)
+    if all_custom_connections:
+        cv_block["custom_connections"] = all_custom_connections
+
+    design_block: dict[str, Any] = {
+        "theme": resolve_rendercv_theme(track.cv_settings.theme),
+        "links": {"underline": bool(track.cv_settings.underline_links)},
+    }
+    if compact_level > 0:
+        preset = _COMPACT_DESIGN_PRESETS[2 if compact_level >= 2 else 1]
+        for key, value in preset.items():
+            design_block[key] = dict(value) if isinstance(value, dict) else value
+    if resolved_locale == "spanish":
+        sec_cfg = dict(design_block.get("sections", {}))
+        sec_cfg["show_time_spans_in"] = [_section_title("experience", resolved_locale)]
+        design_block["sections"] = sec_cfg
+
     payload: dict[str, Any] = {
         "cv": cv_block,
-        "design": {"theme": resolve_rendercv_theme(track.cv_settings.theme)},
+        "design": design_block,
     }
-    resolved_locale = normalize_rendercv_locale(track.cv_settings.locale or default_locale)
     if resolved_locale is not None:
         payload["locale"] = {"language": resolved_locale}
     return payload
@@ -243,35 +620,68 @@ def _build_rendercv_env() -> dict[str, str]:
     return env
 
 
-def render_validated_cv_pdf(
-    draft: TailoredCvDraft,
-    *,
-    master_facts: MasterFacts,
-    track: TrackProfile,
-    output_pdf_path: Path,
-    pii: PiiSettings | None = None,
-    default_locale: str = "",
-    yaml_audit_path: Path | None = None,
-    timeout_seconds: int = 120,
-) -> RenderedCvArtifact:
-    """Enforce qa_cv_gate fail-closed, then render PDF offline via RenderCV+Typst with CLI PII."""
-    # Mandatory fail-closed gate: raises CvHallucinationError BEFORE touching disk or RenderCV
-    assert_tailored_cv_valid(draft, master_facts, track)
+def _resolve_pii_and_contact(
+    pii: PiiSettings | None,
+    contact: UserContactProfile | None,
+) -> tuple[PiiSettings, UserContactProfile | None]:
+    if contact is not None:
+        if pii is None:
+            resolved_pii = PiiSettings(
+                _env_file=None,
+                candidate_full_name=contact.full_name,
+                candidate_email=contact.email,
+                candidate_phone=contact.phone,
+                candidate_location=contact.location,
+                candidate_website=contact.website,
+                social_networks=[
+                    (entry.network, entry.url_or_handle) for entry in contact.social_networks
+                ],
+            )
+            return resolved_pii, contact
+        return pii, contact
 
-    yaml_dict = build_rendercv_yaml_dict(draft, track, default_locale=default_locale)
-    serialized_yaml = yaml.safe_dump(yaml_dict, sort_keys=False, allow_unicode=True)
-
-    if yaml_audit_path is not None:
-        yaml_audit_path.parent.mkdir(parents=True, exist_ok=True)
-        yaml_audit_path.write_text(serialized_yaml, encoding="utf-8")
-
-    resolved_pdf = output_pdf_path.resolve()
-    resolved_pdf.parent.mkdir(parents=True, exist_ok=True)
     resolved_pii = pii if pii is not None else PiiSettings()
+    if resolved_pii.social_networks:
+        derived_contact = UserContactProfile(
+            social_networks=[
+                SocialNetworkEntry(network=net, url_or_handle=val)
+                for net, val in resolved_pii.social_networks
+                if net.strip() and val.strip()
+            ]
+        )
+        return resolved_pii, derived_contact
+    return resolved_pii, None
 
+
+def _write_bytes_atomic(target_path: Path, data: bytes) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+        dir=target_path.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _run_rendercv_compile(
+    serialized_yaml: str,
+    cli_pii_args: list[str],
+    timeout_seconds: int,
+) -> tuple[int, bytes]:
     with tempfile.TemporaryDirectory(prefix="jobhunter-rcv-") as temp_dir:
         td_path = Path(temp_dir)
-        input_yaml_path = td_path / "cv_input_no_pii.yaml"
+        input_yaml_path = td_path / "cv_input.yaml"
+        temp_pdf_path = td_path / "compiled.pdf"
         temp_typst_path = td_path / "work.typ"
         input_yaml_path.write_text(serialized_yaml, encoding="utf-8")
 
@@ -280,14 +690,14 @@ def render_validated_cv_pdf(
             "render",
             str(input_yaml_path),
             "--pdf-path",
-            str(resolved_pdf),
+            str(temp_pdf_path),
             "--typst-path",
             str(temp_typst_path),
             "--dont-generate-markdown",
             "--dont-generate-html",
             "--dont-generate-png",
             "--quiet",
-            *resolved_pii.to_rendercv_cli_args(),
+            *cli_pii_args,
         ]
         completed = subprocess.run(
             argv,
@@ -299,21 +709,166 @@ def render_validated_cv_pdf(
             check=False,
         )
 
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()[:500]
-        msg = f"RenderCV failed with exit code {completed.returncode}: {detail}"
-        raise RenderCvExecutionError(msg)
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip()[:500]
+            msg = f"RenderCV failed with exit code {completed.returncode}: {detail}"
+            raise RenderCvExecutionError(msg)
 
-    if not resolved_pdf.is_file() or resolved_pdf.read_bytes()[:5] != b"%PDF-":
-        msg = f"RenderCV completed without producing a valid PDF at {resolved_pdf}"
-        raise RenderCvExecutionError(msg)
+        if not temp_pdf_path.is_file():
+            msg = f"RenderCV completed without producing a valid PDF at {temp_pdf_path}"
+            raise RenderCvExecutionError(msg)
+        pdf_bytes = temp_pdf_path.read_bytes()
+        if pdf_bytes[:5] != b"%PDF-":
+            msg = f"RenderCV produced an invalid PDF header at {temp_pdf_path}"
+            raise RenderCvExecutionError(msg)
+        page_count = count_pdf_pages(temp_pdf_path)
+
+    return page_count, pdf_bytes
+
+
+def render_validated_cv_pdf(
+    draft: TailoredCvDraft,
+    *,
+    master_facts: MasterFacts,
+    track: TrackProfile,
+    output_pdf_path: Path,
+    pii: PiiSettings | None = None,
+    contact: UserContactProfile | None = None,
+    default_locale: str = "",
+    target_language: Literal["es", "en"] | None = None,
+    allow_translation: bool = False,
+    yaml_audit_path: Path | None = None,
+    timeout_seconds: int = 120,
+) -> RenderedCvArtifact:
+    """Enforce qa_cv_gate fail-closed, then render PDF offline with max_pages compaction."""
+    # Mandatory fail-closed gate: raises CvHallucinationError BEFORE touching disk or RenderCV
+    assert_tailored_cv_valid(
+        draft,
+        master_facts,
+        track,
+        allow_translation=allow_translation,
+    )
+
+    resolved_pii, effective_contact = _resolve_pii_and_contact(pii, contact)
+    cli_pii_args, fallback_custom_connections = _prepare_safe_rendercv_pii(resolved_pii)
+    resolved_pdf = output_pdf_path.resolve()
+
+    final_compact_level = 0
+    page_count = 1
+    final_pdf_bytes = b""
+    for compact_level in (0, 1, 2):
+        final_compact_level = compact_level
+        yaml_dict = build_rendercv_yaml_dict(
+            draft,
+            track,
+            default_locale=default_locale,
+            target_language=target_language,
+            contact=effective_contact,
+            extra_custom_connections=fallback_custom_connections,
+            compact_level=compact_level,
+        )
+        serialized_yaml = yaml.safe_dump(yaml_dict, sort_keys=False, allow_unicode=True)
+        page_count, final_pdf_bytes = _run_rendercv_compile(
+            serialized_yaml,
+            cli_pii_args,
+            timeout_seconds,
+        )
+        if page_count <= track.cv_settings.max_pages:
+            break
+
+    _write_bytes_atomic(resolved_pdf, final_pdf_bytes)
+
+    if yaml_audit_path is not None:
+        # Audit YAML written to disk stays 100% free of candidate PII
+        audit_dict = build_rendercv_yaml_dict(
+            draft,
+            track,
+            default_locale=default_locale,
+            target_language=target_language,
+            contact=None,
+            extra_custom_connections=None,
+            compact_level=final_compact_level,
+        )
+        yaml_audit_path.parent.mkdir(parents=True, exist_ok=True)
+        yaml_audit_path.write_text(
+            yaml.safe_dump(audit_dict, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
 
     return RenderedCvArtifact(
         track_id=track.track_id,
         pdf_path=output_pdf_path,
         form_answers=dict(draft.form_answers),
         evidence_ids_used=_collect_draft_evidence_ids(draft),
+        page_count=page_count,
     )
+
+
+def render_template_preview_pdf(
+    bundle: RuntimeBundle,
+    *,
+    track_id: str,
+    output_pdf_path: Path,
+    language: Literal["es", "en"] = "es",
+    contact: UserContactProfile | None = None,
+) -> RenderedCvArtifact:
+    """Compile a $0 offline template preview PDF using master_facts + contact without AI."""
+    track = bundle.tracks.get(track_id)
+    if track is None:
+        msg = f"Unknown track_id {track_id!r}"
+        raise KeyError(msg)
+
+    scoped_facts = filter_facts_for_track(bundle.master_facts, track)
+    preview_offer = JobOffer(
+        source_id="preview",
+        external_id=f"preview-{track.track_id}",
+        dedup_hash=f"preview-{track.track_id}",
+        title=track.target_roles[0] if track.target_roles else track.display_name or track.track_id,
+        company="Preview",
+        url="https://example.invalid/preview",
+        description_raw=track.purpose or track.display_name or track.track_id,
+    )
+    draft = _mock_tailor_cv(
+        preview_offer,
+        track,
+        scoped_facts,
+        target_language=language,
+    )
+    resolved_contact = (
+        contact if contact is not None else load_user_contact(bundle.env, bundle.user.user_id)
+    )
+    return render_validated_cv_pdf(
+        draft,
+        master_facts=bundle.master_facts,
+        track=track,
+        output_pdf_path=output_pdf_path,
+        contact=resolved_contact,
+        default_locale=bundle.config.app.default_locale,
+        target_language=language,
+        allow_translation=False,
+    )
+
+
+def _infer_source_language(track: TrackProfile, default_locale: str = "") -> Literal["es", "en"]:
+    resolved = normalize_rendercv_locale(track.cv_settings.locale or default_locale)
+    return "en" if resolved == "english" else "es"
+
+
+def _invoke_tailor_cv(
+    client: HermesClient,
+    offer: JobOffer,
+    track: TrackProfile,
+    master_facts: MasterFacts,
+    *,
+    target_language: Literal["es", "en"],
+) -> TailoredCvDraft:
+    sig = inspect.signature(client.tailor_cv)
+    accepts_lang = "target_language" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if accepts_lang:
+        return client.tailor_cv(offer, track, master_facts, target_language=target_language)
+    return client.tailor_cv(offer, track, master_facts)
 
 
 def prepare_tailored_cv_for_job(
@@ -321,15 +876,27 @@ def prepare_tailored_cv_for_job(
     *,
     job_id: int,
     track_id: str,
+    language: CvLanguageOption | None = None,
     pii: PiiSettings | None = None,
+    contact: UserContactProfile | None = None,
     client: HermesClient | None = None,
     output_dir: Path | None = None,
-) -> RenderedCvArtifact:
-    """Tailor CV via Hermes (outside DB tx), pass fail-closed QA gate, render PDF, save state."""
+    allow_translation: bool | None = None,
+) -> PreparedCvBundle:
+    """Tailor CV via Hermes (outside DB tx), pass QA gate, render ES/EN PDFs, save state."""
     track = bundle.tracks.get(track_id)
     if track is None:
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
+
+    source_lang = _infer_source_language(track, bundle.config.app.default_locale)
+    target_languages: list[Literal["es", "en"]]
+    if language is None:
+        target_languages = [source_lang]
+    elif language == "both":
+        target_languages = ["es", "en"]
+    else:
+        target_languages = [language]
 
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
@@ -347,34 +914,54 @@ def prepare_tailored_cv_for_job(
             raise KeyError(msg)
         offer = row_to_job_offer(row)
 
-        # Invariant: no SQLite transaction open during Hermes LLM tailoring or Typst PDF build
-        assert not conn.in_transaction
-        active_client = client or HermesClient.from_bundle(bundle)
-        draft = active_client.tailor_cv(offer, track, bundle.master_facts)
-
         user_id = bundle.user.user_id
+        active_client = client or HermesClient.from_bundle(bundle)
         default_cv_dir = (
             bundle.env.jobhunter_data_dir / "cvs" / user_id / track.track_id
             if bundle.user_dir is not None
             else bundle.env.jobhunter_data_dir / "cvs" / track.track_id
         )
         base_cv_dir = output_dir or default_cv_dir
-        pdf_path = base_cv_dir / f"job_{job_id}_{track.track_id}.pdf"
-        resolved_pii = pii if pii is not None else load_pii_for_user(user_id)
-        artifact = render_validated_cv_pdf(
-            draft,
-            master_facts=bundle.master_facts,
-            track=track,
-            output_pdf_path=pdf_path,
-            pii=resolved_pii,
-            default_locale=bundle.config.app.default_locale,
-        )
 
+        resolved_pii = pii
+        resolved_contact = contact
+        if resolved_pii is None and resolved_contact is None:
+            resolved_pii = load_pii_for_user(user_id, env=bundle.env)
+
+        variants: dict[str, RenderedCvArtifact] = {}
+        for lang in target_languages:
+            # Invariant: no SQLite transaction open during Hermes LLM tailoring or Typst PDF build
+            assert not conn.in_transaction
+            draft = _invoke_tailor_cv(
+                active_client,
+                offer,
+                track,
+                bundle.master_facts,
+                target_language=lang,
+            )
+            pdf_path = base_cv_dir / f"job_{job_id}_{track.track_id}_{lang}.pdf"
+            effective_allow_translation = (
+                allow_translation if allow_translation is not None else (lang != source_lang)
+            )
+            variants[lang] = render_validated_cv_pdf(
+                draft,
+                master_facts=bundle.master_facts,
+                track=track,
+                output_pdf_path=pdf_path,
+                pii=resolved_pii,
+                contact=resolved_contact,
+                default_locale=bundle.config.app.default_locale,
+                target_language=lang,
+                allow_translation=effective_allow_translation,
+            )
+
+        primary_lang = target_languages[0]
+        primary_artifact = variants[primary_lang]
         now = _utc_iso_now()
-        answers_json = json.dumps(artifact.form_answers, ensure_ascii=False)
+        answers_json = json.dumps(primary_artifact.form_answers, ensure_ascii=False)
         with write_transaction(conn):
             existing = conn.execute(
-                "SELECT status FROM applications "
+                "SELECT status, cv_variants_json FROM applications "
                 "WHERE user_id = ? AND job_id = ? AND track_id = ?;",
                 (user_id, job_id, track.track_id),
             ).fetchone()
@@ -383,15 +970,30 @@ def prepare_tailored_cv_for_job(
                 if existing and existing["status"] in _PRESERVED_ADVANCED_STATUSES
                 else ApplicationStatus.PREPARED.value
             )
+            merged_variants: dict[str, str] = {}
+            if existing and existing["cv_variants_json"]:
+                try:
+                    loaded = json.loads(existing["cv_variants_json"])
+                    if isinstance(loaded, dict):
+                        merged_variants.update(
+                            {str(k): str(v) for k, v in loaded.items() if str(v).strip()}
+                        )
+                except json.JSONDecodeError:
+                    pass
+            for lang, art in variants.items():
+                merged_variants[lang] = str(art.pdf_path)
+
             conn.execute(
                 """
                 INSERT INTO applications (
-                    user_id, job_id, track_id, status, cv_pdf_path, form_answers_json, updated_at
+                    user_id, job_id, track_id, status, cv_pdf_path, cv_variants_json,
+                    form_answers_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, job_id, track_id) DO UPDATE SET
                     status = excluded.status,
                     cv_pdf_path = excluded.cv_pdf_path,
+                    cv_variants_json = excluded.cv_variants_json,
                     form_answers_json = excluded.form_answers_json,
                     updated_at = excluded.updated_at;
                 """,
@@ -400,14 +1002,65 @@ def prepare_tailored_cv_for_job(
                     job_id,
                     track.track_id,
                     next_status,
-                    str(artifact.pdf_path),
+                    str(primary_artifact.pdf_path),
+                    json.dumps(merged_variants, ensure_ascii=False),
                     answers_json,
                     now,
                 ),
             )
-        return artifact
+        return PreparedCvBundle(
+            track_id=track.track_id,
+            pdf_path=primary_artifact.pdf_path,
+            form_answers=dict(primary_artifact.form_answers),
+            evidence_ids_used=list(primary_artifact.evidence_ids_used),
+            page_count=primary_artifact.page_count,
+            variants=variants,
+        )
     finally:
         conn.close()
+
+
+def _resolve_cli_pii_and_contact(
+    master_facts_path: Path,
+    user_id: str | None,
+) -> tuple[PiiSettings | None, UserContactProfile | None]:
+    env = EnvSettings()
+    resolved_facts = master_facts_path.resolve()
+    inferred_user_dir = (
+        resolved_facts.parent.parent.parent
+        if resolved_facts.parent.parent.name == "users"
+        else None
+    )
+
+    if user_id and user_id.strip():
+        clean_uid = user_id.strip()
+        target_env = env
+        if (
+            not (env.jobhunter_data_dir / "users" / clean_uid / "contact.yaml").is_file()
+            and inferred_user_dir is not None
+            and (inferred_user_dir / "users" / clean_uid / "contact.yaml").is_file()
+        ):
+            target_env = env.model_copy(update={"jobhunter_data_dir": inferred_user_dir})
+        return (
+            load_pii_for_user(clean_uid, env=target_env),
+            load_user_contact(target_env, clean_uid),
+        )
+
+    sibling_contact = resolved_facts.parent / "contact.yaml"
+    if sibling_contact.is_file():
+        raw_contact = yaml.safe_load(sibling_contact.read_text(encoding="utf-8"))
+        parsed_contact = UserContactProfile.model_validate(raw_contact or {})
+        return None, parsed_contact
+
+    if inferred_user_dir is not None:
+        derived_uid = resolved_facts.parent.name
+        target_env = env.model_copy(update={"jobhunter_data_dir": inferred_user_dir})
+        return (
+            load_pii_for_user(derived_uid, env=target_env),
+            load_user_contact(target_env, derived_uid),
+        )
+
+    return None, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -416,16 +1069,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--master-facts", type=Path, required=True)
     parser.add_argument("--track", type=Path, required=True)
     parser.add_argument("--output-pdf", type=Path, required=True)
+    parser.add_argument("--user-id", type=str, default=None)
+    parser.add_argument("--target-language", choices=("es", "en"), default=None)
+    parser.add_argument("--allow-translation", action="store_true")
     args = parser.parse_args(argv)
 
     draft, master_facts, track = load_draft_facts_and_track(
         args.draft, args.master_facts, args.track
+    )
+    resolved_pii, resolved_contact = _resolve_cli_pii_and_contact(
+        args.master_facts,
+        args.user_id,
     )
     artifact = render_validated_cv_pdf(
         draft,
         master_facts=master_facts,
         track=track,
         output_pdf_path=args.output_pdf,
+        pii=resolved_pii,
+        contact=resolved_contact,
+        target_language=args.target_language,
+        allow_translation=args.allow_translation,
     )
     print(
         json.dumps(
@@ -433,6 +1097,7 @@ def main(argv: list[str] | None = None) -> int:
                 "passed_qa": True,
                 "track_id": artifact.track_id,
                 "pdf_path": str(artifact.pdf_path),
+                "page_count": artifact.page_count,
                 "evidence_count": len(artifact.evidence_ids_used),
             }
         )

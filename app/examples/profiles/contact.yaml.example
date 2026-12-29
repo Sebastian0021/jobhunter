@@ -1,0 +1,24 @@
+# ==============================================================================
+# job-hunter — Plantilla de contacto y redes sociales (SOLO LOCAL para el PDF)
+# Copiar a data/users/<user_id>/contact.yaml y aplicar: chmod 600 contact.yaml
+# (También editable directamente desde el Dashboard: Mi Carrera → Datos de Contacto y Redes.)
+#
+# Garantía de privacidad: este archivo está excluido de Git, se guarda con permisos 0600,
+# nunca se mezcla con master_facts.yaml y JAMÁS se lee ni envía en prompts a LLMs.
+# Solo lo inyecta RenderCV de forma local/offline al compilar el PDF.
+# ==============================================================================
+
+schema_version: 1
+
+full_name: ""
+email: ""
+phone: ""
+location: ""
+website: ""
+social_networks: []
+  # - network: "LinkedIn"
+  #   url_or_handle: "https://linkedin.com/in/example-handle"
+  # - network: "GitHub"
+  #   url_or_handle: "https://github.com/example-handle"
+  # - network: "Portfolio"
+  #   url_or_handle: "https://example.com"
