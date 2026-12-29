@@ -95,13 +95,26 @@ def apply_migrations(
         if version in applied:
             continue
         statements = _split_sql_statements(sql_file.read_text(encoding="utf-8"))
-        with write_transaction(conn):
-            for statement in statements:
-                conn.execute(statement)
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
-                (version, _utc_iso_now()),
-            )
+        # PRAGMA foreign_keys is a no-op inside transactions in SQLite; disable it outside
+        # while rebuilding tables and verify PRAGMA foreign_key_check before committing.
+        conn.execute("PRAGMA foreign_keys=OFF;")
+        try:
+            with write_transaction(conn):
+                for statement in statements:
+                    conn.execute(statement)
+                fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
+                if fk_violations:
+                    msg = (
+                        f"Foreign key check failed after applying {version}: "
+                        f"{len(fk_violations)} violation(s)"
+                    )
+                    raise sqlite3.IntegrityError(msg)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
+                    (version, _utc_iso_now()),
+                )
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON;")
         newly_applied.append(version)
 
     return newly_applied

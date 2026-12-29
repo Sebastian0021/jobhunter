@@ -612,11 +612,11 @@ def score_pending_matches(
                 j.published_at
             FROM job_matches AS jm
             JOIN jobs AS j ON j.id = jm.job_id
-            WHERE jm.prefilter_passed = 1 AND jm.scored_at IS NULL
+            WHERE jm.user_id = ? AND jm.prefilter_passed = 1 AND jm.scored_at IS NULL
             ORDER BY COALESCE(jm.lexical_score, 0) DESC, j.published_at DESC, jm.id DESC
             LIMIT ?;
             """,
-            (limit,),
+            (bundle.user.user_id, limit),
         ).fetchall()
 
         scored = 0

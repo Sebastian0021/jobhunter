@@ -23,7 +23,11 @@ def test_apply_migrations_is_idempotent_and_creates_core_tables(tmp_path: Path) 
     try:
         first = apply_migrations(conn)
         second = apply_migrations(conn)
-        assert first == ["001_initial_schema.sql", "002_lexical_score.sql"]
+        assert first == [
+            "001_initial_schema.sql",
+            "002_lexical_score.sql",
+            "003_users.sql",
+        ]
         assert second == []
 
         tables = {
@@ -32,10 +36,12 @@ def test_apply_migrations_is_idempotent_and_creates_core_tables(tmp_path: Path) 
         }
         assert {
             "schema_migrations",
+            "users",
             "tracks",
             "jobs",
             "job_matches",
             "applications",
+            "permanent_rejects",
             "scraper_runs",
         } <= tables
     finally:

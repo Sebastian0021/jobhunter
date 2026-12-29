@@ -196,15 +196,21 @@ def collect_optimization_metrics(bundle: RuntimeBundle) -> OptimizationMetricsSn
             ingestors=ingestor_metrics,
         )
 
+    user_id = bundle.user.user_id
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         match_rows = conn.execute(
             """
             SELECT track_id, prefilter_passed, score_grade, scored_at, ats_keywords_missing_json
-            FROM job_matches;
-            """
+            FROM job_matches
+            WHERE user_id = ?;
+            """,
+            (user_id,),
         ).fetchall()
-        app_rows = conn.execute("SELECT track_id, status FROM applications;").fetchall()
+        app_rows = conn.execute(
+            "SELECT track_id, status FROM applications WHERE user_id = ?;",
+            (user_id,),
+        ).fetchall()
     finally:
         conn.close()
 

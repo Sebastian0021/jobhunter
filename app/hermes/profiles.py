@@ -12,11 +12,15 @@ from typing import Any
 import yaml
 
 from app.backend.cv_engine.qa_cv_gate import EMAIL_PII_RE, PHONE_PII_RE
-from app.backend.pipeline import sync_tracks_to_db
-from app.shared.contracts import AppYamlConfig, MasterFacts, TrackProfile
+from app.backend.pipeline import sync_tracks_to_db, sync_user_to_db
+from app.shared.config import DEFAULT_USER_ID
+from app.shared.contracts import AppYamlConfig, MasterFacts, TrackProfile, UserProfile
 from app.shared.db import init_db
 
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=")
+USER_PII_ENV_KEY_RE = re.compile(
+    r"^USER_[A-Z0-9_]+_CANDIDATE_(?:FULL_NAME|EMAIL|PHONE|LOCATION|WEBSITE|LINKEDIN_URL)$"
+)
 
 ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
     {
@@ -112,11 +116,41 @@ def save_master_facts_yaml(data: dict[str, Any], path: Path) -> MasterFacts:
     return validated
 
 
+def save_user_profile_yaml(
+    data: dict[str, Any],
+    users_dir: Path,
+    *,
+    db_path: Path | None = None,
+) -> tuple[UserProfile, Path]:
+    """Validate (zero PII + strict UserProfile), scaffold user dir, and optionally sync DB."""
+    hits = find_pii_hits(data)
+    if hits:
+        raise PiiViolationError(hits)
+    profile = UserProfile.model_validate(data)
+    user_dir = users_dir / profile.user_id
+    target_path = user_dir / "user.yaml"
+    atomic_write_text(target_path, _dump_yaml(profile.model_dump(mode="json")))
+    (user_dir / "tracks").mkdir(parents=True, exist_ok=True)
+    facts_path = user_dir / "master_facts.yaml"
+    if not facts_path.exists():
+        atomic_write_text(facts_path, _dump_yaml(MasterFacts().model_dump(mode="json")))
+
+    if db_path is not None:
+        conn = init_db(db_path)
+        try:
+            sync_user_to_db(conn, profile)
+        finally:
+            conn.close()
+
+    return profile, target_path
+
+
 def save_track_profile_yaml(
     data: dict[str, Any],
     tracks_dir: Path,
     *,
     db_path: Path | None = None,
+    user_id: str = DEFAULT_USER_ID,
 ) -> tuple[TrackProfile, Path]:
     """Validate (zero PII + strict TrackProfile), write <track_id>.yaml, and optionally sync DB."""
     hits = find_pii_hits(data)
@@ -130,7 +164,7 @@ def save_track_profile_yaml(
     if db_path is not None:
         conn = init_db(db_path)
         try:
-            sync_tracks_to_db(conn, {profile.track_id: profile})
+            sync_tracks_to_db(conn, {profile.track_id: profile}, user_id=user_id)
         finally:
             conn.close()
 
@@ -162,7 +196,7 @@ def update_env_vars(env_path: Path, updates: Mapping[str, str]) -> list[str]:
     normalized: dict[str, str] = {}
     for raw_key, raw_value in updates.items():
         key = raw_key.strip().upper()
-        if key not in ALLOWED_ENV_KEYS:
+        if key not in ALLOWED_ENV_KEYS and not USER_PII_ENV_KEY_RE.match(key):
             msg = f"Unsupported environment key: {key!r}"
             raise ValueError(msg)
         normalized[key] = _format_env_value(str(raw_value))
