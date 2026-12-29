@@ -5,6 +5,7 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   RadioIcon,
+  SearchIcon,
   TerminalIcon,
   XIcon,
 } from "lucide-react"
@@ -14,12 +15,40 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field"
 import { Progress } from "@/components/ui/progress"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { toast } from "@/components/ui/toast"
 import {
   ApiError,
   type IngestProgressEventView,
+  type TrackSummary,
   fetchUserIngestStatus,
   getUserIngestStreamUrl,
   startUserIngest,
@@ -29,6 +58,7 @@ type LiveIngestStage = IngestProgressEventView["stage"]
 
 export interface StartIngestOptions {
   trackId?: string | null
+  trackIds?: string[] | null
   ingestorIds?: string[] | null
 }
 
@@ -449,8 +479,10 @@ export function useLiveIngest({
       }))
 
       try {
+        const hasTrackIds = Boolean(options?.trackIds && options.trackIds.length > 0)
         await startUserIngest(userId, {
-          track_id: options?.trackId ?? null,
+          track_id: hasTrackIds ? null : (options?.trackId ?? null),
+          track_ids: hasTrackIds ? options?.trackIds ?? null : null,
           ingestor_ids: options?.ingestorIds ?? null,
           clean_before: true,
           recalculate_after: true,
@@ -719,5 +751,239 @@ export function IngestProgressDrawer({ controller }: IngestProgressDrawerProps) 
         </CollapsibleContent>
       </Collapsible>
     </Card>
+  )
+}
+
+type IngestScopeMode = "current" | "all_active" | "custom"
+
+interface IngestLaunchDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  tracks: TrackSummary[]
+  activeTrack: TrackSummary | null
+  availableIngestors: string[]
+  starting: boolean
+  onLaunch: (options: StartIngestOptions) => Promise<void>
+}
+
+const ALL_PORTALS_VALUE = "__all__"
+
+export function IngestLaunchDialog({
+  open,
+  onOpenChange,
+  tracks,
+  activeTrack,
+  availableIngestors,
+  starting,
+  onLaunch,
+}: IngestLaunchDialogProps) {
+  const enabledTracks = React.useMemo(() => tracks.filter((t) => t.enabled), [tracks])
+
+  const [scope, setScope] = React.useState<IngestScopeMode>(() =>
+    activeTrack ? "current" : "all_active"
+  )
+  const [selectedTrackIds, setSelectedTrackIds] = React.useState<string[]>(() =>
+    enabledTracks.map((t) => t.track_id)
+  )
+  const [portalChoice, setPortalChoice] = React.useState<string>(ALL_PORTALS_VALUE)
+
+  React.useEffect(() => {
+    if (!open) return
+    setScope(activeTrack ? "current" : "all_active")
+    setSelectedTrackIds(
+      enabledTracks.length > 0
+        ? enabledTracks.map((t) => t.track_id)
+        : activeTrack
+          ? [activeTrack.track_id]
+          : tracks.map((t) => t.track_id)
+    )
+    setPortalChoice(ALL_PORTALS_VALUE)
+  }, [activeTrack, enabledTracks, open, tracks])
+
+  const portalSelectItems = React.useMemo(
+    () => [
+      { label: "Todos los portales habilitados", value: ALL_PORTALS_VALUE },
+      ...availableIngestors.map((id) => ({ label: id, value: id })),
+    ],
+    [availableIngestors]
+  )
+
+  const toggleTrackSelection = (trackId: string, checked: boolean) => {
+    setSelectedTrackIds((prev) =>
+      checked ? Array.from(new Set([...prev, trackId])) : prev.filter((id) => id !== trackId)
+    )
+  }
+
+  const canLaunch =
+    tracks.length > 0 &&
+    ((scope === "current" && Boolean(activeTrack)) ||
+      (scope === "all_active" && enabledTracks.length > 0) ||
+      (scope === "custom" && selectedTrackIds.length > 0))
+
+  const handleConfirm = async () => {
+    if (!canLaunch) return
+    const ingestorIds = portalChoice === ALL_PORTALS_VALUE ? null : [portalChoice]
+    let options: StartIngestOptions
+    if (scope === "current" && activeTrack) {
+      options = { trackIds: [activeTrack.track_id], ingestorIds }
+    } else if (scope === "custom") {
+      options = { trackIds: selectedTrackIds, ingestorIds }
+    } else {
+      options = { trackId: null, trackIds: null, ingestorIds }
+    }
+    onOpenChange(false)
+    await onLaunch(options)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Buscar ofertas en vivo</DialogTitle>
+          <DialogDescription>
+            Elegí qué perfiles y portales querés consultar ahora. Las ofertas vencidas sin
+            seguimiento se purgan antes de actualizar puntajes.
+          </DialogDescription>
+        </DialogHeader>
+
+        <FieldGroup className="gap-4">
+          <Field>
+            <FieldLabel>Alcance de perfiles</FieldLabel>
+            <ToggleGroup
+              size="sm"
+              variant="outline"
+              spacing={0}
+              aria-label="Alcance de perfiles a buscar"
+              value={[scope]}
+              onValueChange={(next) => {
+                const chosen = next[0]
+                if (chosen === "current" || chosen === "all_active" || chosen === "custom") {
+                  setScope(chosen)
+                }
+              }}
+            >
+              <ToggleGroupItem value="current" disabled={!activeTrack}>
+                Perfil actual
+              </ToggleGroupItem>
+              <ToggleGroupItem value="all_active">
+                Todos los activos ({enabledTracks.length})
+              </ToggleGroupItem>
+              <ToggleGroupItem value="custom">Elegir perfiles</ToggleGroupItem>
+            </ToggleGroup>
+          </Field>
+
+          {scope === "current" && activeTrack && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">Se consultarán las búsquedas de:</span>
+              <Badge variant="secondary">{activeTrack.display_name}</Badge>
+            </div>
+          )}
+
+          {scope === "all_active" && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+              {enabledTracks.length === 0 ? (
+                <span className="text-destructive">
+                  No hay perfiles activos. Activá al menos uno o elegí perfiles manualmente.
+                </span>
+              ) : (
+                <>
+                  <span className="text-muted-foreground">Perfiles activos:</span>
+                  {enabledTracks.map((track) => (
+                    <Badge key={track.track_id} variant="secondary">
+                      {track.display_name}
+                    </Badge>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {scope === "custom" && (
+            <FieldSet className="gap-2">
+              <FieldLegend variant="label" className="mb-0">
+                Perfiles a consultar ({selectedTrackIds.length}/{tracks.length})
+              </FieldLegend>
+              <FieldDescription>
+                Marcá uno o más perfiles para esta corrida puntual.
+              </FieldDescription>
+              <div className="flex max-h-48 flex-col gap-2 overflow-y-auto pt-1">
+                {tracks.map((track) => {
+                  const checked = selectedTrackIds.includes(track.track_id)
+                  return (
+                    <Field
+                      key={track.track_id}
+                      orientation="horizontal"
+                      className="justify-between rounded-lg border px-3 py-2"
+                    >
+                      <FieldContent>
+                        <FieldLabel htmlFor={`ingest-track-${track.track_id}`} className="text-xs">
+                          <span>{track.display_name}</span>
+                          {!track.enabled && <Badge variant="outline">Pausado</Badge>}
+                        </FieldLabel>
+                      </FieldContent>
+                      <Switch
+                        id={`ingest-track-${track.track_id}`}
+                        checked={checked}
+                        onCheckedChange={(next) => toggleTrackSelection(track.track_id, next)}
+                      />
+                    </Field>
+                  )
+                })}
+              </div>
+              {selectedTrackIds.length === 0 && (
+                <p className="text-xs text-destructive">
+                  Seleccioná al menos un perfil para iniciar la búsqueda.
+                </p>
+              )}
+            </FieldSet>
+          )}
+
+          <Field>
+            <FieldLabel htmlFor="ingest-portal-select">Portal</FieldLabel>
+            <FieldDescription>
+              Corré todos los conectores habilitados o enfocate en un único portal.
+            </FieldDescription>
+            <Select
+              items={portalSelectItems}
+              value={portalChoice}
+              onValueChange={(value) => {
+                if (value) setPortalChoice(value)
+              }}
+            >
+              <SelectTrigger id="ingest-portal-select" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {portalSelectItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+        </FieldGroup>
+
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancelar
+          </Button>
+          <Button
+            type="button"
+            disabled={starting || !canLaunch}
+            onClick={() => void handleConfirm()}
+          >
+            {starting ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <SearchIcon data-icon="inline-start" />
+            )}
+            Iniciar búsqueda
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
