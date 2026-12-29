@@ -107,11 +107,3 @@ ingestors:
     params:
       actor_id: ""
       input_payload: {}
-
-  - id: "imap-alerts"
-    type: "imap_eml"
-    enabled: false
-    params:
-      allowed_senders: []
-      subject_keywords: []
-      lookback_hours: 48

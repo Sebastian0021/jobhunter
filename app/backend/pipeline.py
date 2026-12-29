@@ -481,7 +481,12 @@ def main(argv: list[str] | None = None) -> int:
 
     env = EnvSettings()
     if args.config is not None:
-        env = env.model_copy(update={"jobhunter_config_path": args.config})
+        env = env.model_copy(
+            update={
+                "jobhunter_config_path": args.config,
+                "jobhunter_data_dir": args.config.parent,
+            }
+        )
 
     bundle = load_runtime_bundle(env)
     report = run_ingestion_pipeline(bundle, dry_run=args.dry_run)

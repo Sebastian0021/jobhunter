@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
@@ -195,6 +196,38 @@ def strip_html_to_text(raw_html: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def extract_job_posting_description(soup: BeautifulSoup) -> str | None:
+    """Extract and clean JobPosting description from application/ld+json scripts."""
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw_json = script.string or script.get_text()
+        if not raw_json or not raw_json.strip():
+            continue
+        try:
+            payload = json.loads(raw_json)
+        except json.JSONDecodeError:
+            continue
+
+        candidates: list[Any] = payload if isinstance(payload, list) else [payload]
+        while candidates:
+            item = candidates.pop(0)
+            if not isinstance(item, dict):
+                continue
+            graph = item.get("@graph")
+            if isinstance(graph, list):
+                candidates.extend(graph)
+            item_type = item.get("@type")
+            is_job_posting = item_type == "JobPosting" or (
+                isinstance(item_type, list) and "JobPosting" in item_type
+            )
+            if not is_job_posting:
+                continue
+            description = item.get("description")
+            if isinstance(description, str) and description.strip():
+                cleaned = strip_html_to_text(description)
+                return cleaned or None
+    return None
+
+
 def polite_delay(
     min_delay: float,
     max_delay: float,
@@ -247,10 +280,11 @@ def _clean_str_list(values: Any) -> list[str]:
     return result
 
 
-def _iter_linked_enabled_tracks(
+def iter_linked_enabled_tracks(
     config: IngestorConfig,
     tracks: Sequence[TrackProfile],
 ) -> list[TrackProfile]:
+    """Return enabled tracks linked to this ingestor (or open to all ingestors)."""
     linked: list[TrackProfile] = []
     for track in tracks:
         if not track.enabled:
@@ -274,7 +308,7 @@ def resolve_ingestor_queries(
 ) -> list[str]:
     """Resolve deduplicated search queries from ingestor params and enabled linked tracks."""
     candidates = _clean_str_list(config.params.get("search_terms"))
-    for track in _iter_linked_enabled_tracks(config, tracks):
+    for track in iter_linked_enabled_tracks(config, tracks):
         candidates.extend(_track_queries(track))
 
     deduped: list[str] = []
@@ -342,7 +376,7 @@ def resolve_ingestor_query_location_pairs(
         if explicit_pairs:
             return _dedupe_pairs(explicit_pairs)
 
-    linked_tracks = _iter_linked_enabled_tracks(config, tracks)
+    linked_tracks = iter_linked_enabled_tracks(config, tracks)
     default_location = param_location
     if default_location is None:
         for track in linked_tracks:

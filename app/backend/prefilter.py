@@ -20,6 +20,35 @@ from app.shared.contracts import (
 _WHITESPACE_RE = re.compile(r"\s+")
 _MISSING_LOCATION_TOKENS = frozenset({"", "-", "—", "–", "n/a", "none"})
 _BOUNDARY_SUFFIX_CHARS = "#+."
+_MAX_EXPERIENCE_YEARS_PLAUSIBLE = 30
+_EXPERIENCE_YEARS_PATTERNS = (
+    # e.g. "3+ años de experiencia", "2 a 4 años de experiencia", "5 years of experience"
+    re.compile(
+        r"(?<!\d)(\d{1,2})(?!\d)"
+        r"(?:\s*(?:-|–|—|a|to)\s*\d{1,2})?\s*\+?\s*"
+        r"(?:anos?|years?|yrs?)\s+"
+        r"(?:(?:de|of)\s+)?(?:experiencia|experience|exp)\b"
+    ),
+    # e.g. "mínimo 2 años", "al menos 3 años", "at least 4 years", "minimum of 2 years"
+    re.compile(
+        r"\b(?:minimo|al\s+menos|minimum|at\s+least)\s+"
+        r"(?:(?:de|of)\s+)?"
+        r"(?<!\d)(\d{1,2})(?!\d)"
+        r"(?:\s*(?:-|–|—|a|to)\s*\d{1,2})?\s*\+?\s*"
+        r"(?:anos?|years?|yrs?)\b(?!\s+de\s+edad)"
+    ),
+    # e.g. "experiencia mínima de 4 años", "experiencia: 3+ años", "experience of 5 years"
+    re.compile(
+        r"\b(?:experiencia|experience)\s*"
+        r"(?:(?:minima|previa|comprobable|laboral|profesional|requerida|required|minimum)\s+)?"
+        r"(?:(?:de|of)\s+|:\s*)?"
+        r"(?:(?:minimo|al\s+menos|mas\s+de|at\s+least|minimum|over)\s+)?"
+        r"(?:(?:de|of)\s+)?"
+        r"(?<!\d)(\d{1,2})(?!\d)"
+        r"(?:\s*(?:-|–|—|a|to)\s*\d{1,2})?\s*\+?\s*"
+        r"(?:anos?|years?|yrs?)\b"
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -42,6 +71,20 @@ def normalize_search_text(text: str | None) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     ascii_folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return _WHITESPACE_RE.sub(" ", ascii_folded.casefold()).strip()
+
+
+def extract_required_experience_years(text: str | None) -> int | None:
+    """Extract required years of experience in ES/EN, ignoring calendar years."""
+    normalized = normalize_search_text(text)
+    if not normalized:
+        return None
+    found: list[int] = []
+    for pattern in _EXPERIENCE_YEARS_PATTERNS:
+        for match in pattern.finditer(normalized):
+            years = int(match.group(1))
+            if 0 <= years <= _MAX_EXPERIENCE_YEARS_PLAUSIBLE:
+                found.append(years)
+    return max(found) if found else None
 
 
 def _contains_term(haystack: str, term: str) -> bool:
@@ -80,14 +123,13 @@ def _evaluate_location(
     return True, 0.0
 
 
-def _compute_freshness_bonus(
+def _publication_age_days(
     published_at: datetime | None,
-    cfg: LexicalScoringConfig,
     *,
     now_utc: datetime | None = None,
-) -> float:
-    if published_at is None or cfg.max_freshness_score <= 0.0:
-        return 0.0
+) -> float | None:
+    if published_at is None:
+        return None
     pub_utc = (
         published_at.replace(tzinfo=UTC)
         if published_at.tzinfo is None
@@ -95,7 +137,18 @@ def _compute_freshness_bonus(
     )
     ref = now_utc or datetime.now(UTC)
     ref_utc = ref.replace(tzinfo=UTC) if ref.tzinfo is None else ref.astimezone(UTC)
-    age_days = max(0.0, (ref_utc - pub_utc).total_seconds() / 86400.0)
+    return max(0.0, (ref_utc - pub_utc).total_seconds() / 86400.0)
+
+
+def _compute_freshness_bonus(
+    published_at: datetime | None,
+    cfg: LexicalScoringConfig,
+    *,
+    now_utc: datetime | None = None,
+) -> float:
+    age_days = _publication_age_days(published_at, now_utc=now_utc)
+    if age_days is None or cfg.max_freshness_score <= 0.0:
+        return 0.0
     ratio = (cfg.max_active_days - age_days) / cfg.max_active_days
     return round(cfg.max_freshness_score * ratio, 2)
 
@@ -181,6 +234,16 @@ def evaluate_offer_for_track(
         )
 
     cfg = track.lexical_scoring
+    if cfg.enforce_max_active_days:
+        age_days = _publication_age_days(offer.published_at, now_utc=now_utc)
+        if age_days is not None and age_days > cfg.max_active_days:
+            return PrefilterResult(
+                track_id=track.track_id,
+                passed=False,
+                lexical_score=0.0,
+                reason="expired_publication",
+            )
+
     matched_required = [kw for kw in track.required_keywords if _contains_term(haystack, kw)]
     missing_required = [kw for kw in track.required_keywords if kw not in matched_required]
     if track.required_keywords:
@@ -208,8 +271,32 @@ def evaluate_offer_for_track(
             reason="location_mismatch",
         )
 
+    experience_penalty_hit: LexicalTermHit | None = None
+    apply_exp_filter = cfg.apply_experience_filter_by_source.get(offer.source_id, True)
+    if apply_exp_filter and cfg.max_years_experience is not None:
+        required_years = extract_required_experience_years(f"{offer.title} {offer.description_raw}")
+        if required_years is not None and required_years > cfg.max_years_experience:
+            if cfg.experience_years_mode == "discard":
+                return PrefilterResult(
+                    track_id=track.track_id,
+                    passed=False,
+                    lexical_score=0.0,
+                    matched_keywords=matched_required,
+                    missing_keywords=missing_required,
+                    reason="experience_years_exceeded",
+                )
+            if cfg.experience_years_penalty < 0.0:
+                experience_penalty_hit = LexicalTermHit(
+                    term=f"experience_years:{required_years}+",
+                    weight=float(cfg.experience_years_penalty),
+                    category="penalty",
+                )
+
     if cfg.uses_weighted_mode:
         hits = _collect_term_hits(haystack, track, include_explicit_weights=True)
+        if experience_penalty_hit is not None:
+            hits.append(experience_penalty_hit)
+            hits.sort(key=lambda hit: (-abs(hit.weight), normalize_search_text(hit.term)))
         terms_sum = sum(hit.weight for hit in hits)
         source_bonus = round(float(cfg.source_bonuses.get(offer.source_id, 0.0)), 2)
         freshness_bonus = _compute_freshness_bonus(offer.published_at, cfg, now_utc=now_utc)
@@ -255,9 +342,14 @@ def evaluate_offer_for_track(
         score += 30.0
     if matched_roles:
         score += 20.0
-    score = round(min(score, 100.0), 2)
+    if experience_penalty_hit is not None:
+        score += experience_penalty_hit.weight
+    score = round(max(0.0, min(score, 100.0)), 2)
 
     hits = _collect_term_hits(haystack, track, include_explicit_weights=False)
+    if experience_penalty_hit is not None:
+        hits.append(experience_penalty_hit)
+        hits.sort(key=lambda hit: (-abs(hit.weight), normalize_search_text(hit.term)))
     breakdown = LexicalMatchBreakdown(
         matched_terms=hits,
         location_bonus=round(location_bonus, 2),

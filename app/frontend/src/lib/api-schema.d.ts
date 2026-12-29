@@ -449,6 +449,10 @@ export interface components {
         };
         /** LexicalScoringConfig */
         LexicalScoringConfig: {
+            /** Apply Experience Filter By Source */
+            apply_experience_filter_by_source?: {
+                [key: string]: boolean;
+            };
             /**
              * Default Preferred Weight
              * @default 3
@@ -464,6 +468,22 @@ export interface components {
              * @default false
              */
             enforce_locations: boolean;
+            /**
+             * Enforce Max Active Days
+             * @default false
+             */
+            enforce_max_active_days: boolean;
+            /**
+             * Experience Years Mode
+             * @default discard
+             * @enum {string}
+             */
+            experience_years_mode: "discard" | "penalize";
+            /**
+             * Experience Years Penalty
+             * @default -5
+             */
+            experience_years_penalty: number;
             /** Keyword Weights */
             keyword_weights?: {
                 [key: string]: number;
@@ -478,6 +498,8 @@ export interface components {
              * @default 5
              */
             max_freshness_score: number;
+            /** Max Years Experience */
+            max_years_experience?: number | null;
             /**
              * Min Score
              * @default 0

@@ -148,6 +148,22 @@ def load_tracks(tracks_dir: Path, *, enabled_only: bool = False) -> dict[str, Tr
     return tracks
 
 
+_DEFAULT_DATA_DIR = Path("./data")
+_DEFAULT_TRACKS_DIR = "./data/profiles/tracks"
+_DEFAULT_MASTER_FACTS_PATH = "./data/profiles/master_facts.yaml"
+
+
+def _resolve_default_data_path(
+    configured_path: str,
+    default_literal: str,
+    env_data_dir: Path,
+    relative_tail: Path,
+) -> Path:
+    if configured_path == default_literal and env_data_dir != _DEFAULT_DATA_DIR:
+        return env_data_dir / relative_tail
+    return Path(configured_path)
+
+
 def load_runtime_bundle(env: EnvSettings | None = None) -> RuntimeBundle:
     """Load non-PII runtime bundle, tolerating blank first-run data directories."""
     resolved_env = env if env is not None else EnvSettings()
@@ -156,9 +172,20 @@ def load_runtime_bundle(env: EnvSettings | None = None) -> RuntimeBundle:
         if resolved_env.jobhunter_config_path.is_file()
         else AppYamlConfig()
     )
-    facts_path = Path(config.app.master_facts_path)
+    facts_path = _resolve_default_data_path(
+        config.app.master_facts_path,
+        _DEFAULT_MASTER_FACTS_PATH,
+        resolved_env.jobhunter_data_dir,
+        Path("profiles/master_facts.yaml"),
+    )
+    tracks_dir = _resolve_default_data_path(
+        config.app.tracks_dir,
+        _DEFAULT_TRACKS_DIR,
+        resolved_env.jobhunter_data_dir,
+        Path("profiles/tracks"),
+    )
     master_facts = load_master_facts(facts_path) if facts_path.is_file() else MasterFacts()
-    tracks = load_tracks(Path(config.app.tracks_dir))
+    tracks = load_tracks(tracks_dir)
     return RuntimeBundle(
         env=resolved_env,
         config=config,
