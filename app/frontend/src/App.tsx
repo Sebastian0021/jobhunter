@@ -4,9 +4,14 @@ import {
   BriefcaseIcon,
   CompassIcon,
   KanbanSquareIcon,
+  SearchIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
 
+import {
+  IngestProgressDrawer,
+  useLiveIngest,
+} from "@/components/dashboard/ingest-progress-drawer"
 import { KanbanBoard } from "@/components/dashboard/kanban-board"
 import { KeywordScoringEditor } from "@/components/dashboard/keyword-scoring-editor"
 import { OffersWorkbench } from "@/components/dashboard/offers-workbench"
@@ -15,6 +20,7 @@ import { TopBar } from "@/components/dashboard/top-bar"
 import { UserPicker } from "@/components/dashboard/user-picker"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import {
   Empty,
@@ -23,6 +29,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
+import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Toaster, toast } from "@/components/ui/toast"
 import {
@@ -279,6 +286,17 @@ export function App() {
   const triggerRefresh = React.useCallback(async () => {
     setJobsLoading(true)
     setRefreshTick((tick) => tick + 1)
+    setUsersTick((tick) => tick + 1)
+  }, [])
+
+  const ingest = useLiveIngest({
+    userId: !showUserPicker && activeUser ? activeUser.user_id : null,
+    onCompleted: triggerRefresh,
+  })
+
+  const handleUserUpdated = React.useCallback((updated: UserSummary) => {
+    setUsers((prev) => prev.map((item) => (item.user_id === updated.user_id ? updated : item)))
+    setRefreshTick((tick) => tick + 1)
   }, [])
 
   const handleManualOfferCreated = React.useCallback(async (jobId: number) => {
@@ -332,9 +350,33 @@ export function App() {
           refreshing={bootLoading || jobsLoading}
           onRefresh={() => void triggerRefresh()}
           onOpenScrapersTab={() => setActiveTab("scrapers")}
+          searchSlot={
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={ingest.starting}
+              onClick={() => {
+                if (ingest.isRunning) {
+                  ingest.setPanelOpen(true)
+                } else {
+                  void ingest.start({ trackId: selectedTrackId })
+                }
+              }}
+            >
+              {ingest.isRunning ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <SearchIcon data-icon="inline-start" />
+              )}
+              {ingest.isRunning ? `Buscando (${ingest.progress}%)` : "Buscar ofertas"}
+            </Button>
+          }
         />
 
         <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6">
+          <IngestProgressDrawer controller={ingest} />
+
           {loadError && (
             <Alert variant="destructive">
               <AlertTitle>Error de conexión con el servidor</AlertTitle>
@@ -373,7 +415,7 @@ export function App() {
                 </TabsTrigger>
                 <TabsTrigger value="scoring">
                   <SlidersHorizontalIcon />
-                  Palabras y Pesos
+                  Filtros y Pesos
                 </TabsTrigger>
                 <TabsTrigger value="scrapers">
                   <ActivityIcon />
@@ -458,14 +500,24 @@ export function App() {
 
             <TabsContent value="scoring" className="pt-2">
               <KeywordScoringEditor
-                userId={activeUser.user_id}
+                user={activeUser}
                 activeTrack={activeTrack}
                 onSaved={triggerRefresh}
+                onUserUpdated={handleUserUpdated}
               />
             </TabsContent>
 
             <TabsContent value="scrapers" className="pt-2">
-              <ScrapersPanel health={health} loading={bootLoading} />
+              <ScrapersPanel
+                health={health}
+                loading={bootLoading}
+                isRunning={ingest.isRunning}
+                runningIngestorId={ingest.activeIngestorId}
+                onRunAll={() => void ingest.start({ trackId: selectedTrackId })}
+                onRunIngestor={(ingestorId) =>
+                  void ingest.start({ trackId: selectedTrackId, ingestorIds: [ingestorId] })
+                }
+              />
             </TabsContent>
           </Tabs>
         </main>
