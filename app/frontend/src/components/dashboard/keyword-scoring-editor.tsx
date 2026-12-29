@@ -5,9 +5,9 @@ import {
   SaveIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react"
 
+import { ChipListEditor } from "@/components/dashboard/chip-list-editor"
 import {
   ExperienceAndTtlCard,
   type SaveRecalcSummary,
@@ -15,6 +15,10 @@ import {
   ScoringFormulaCard,
   UserAndTrackSettingsCard,
 } from "@/components/dashboard/scoring-settings-cards"
+import {
+  TrackConditionsCard,
+  TrackCvSettingsCard,
+} from "@/components/dashboard/track-profile-settings-cards"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -64,16 +68,6 @@ interface KeywordScoringEditorProps {
   onUserUpdated: (updated: UserSummary) => void
 }
 
-interface ChipListEditorProps {
-  id: string
-  label: string
-  description: string
-  placeholder: string
-  values: string[]
-  variant?: "secondary" | "outline" | "destructive"
-  onChange: (next: string[]) => void
-}
-
 const WEIGHT_PRESETS = [
   { label: "Crítica +8", value: "8" },
   { label: "Alta +5", value: "5" },
@@ -82,79 +76,39 @@ const WEIGHT_PRESETS = [
   { label: "Penalizar -3", value: "-3" },
 ]
 
-function ChipListEditor({
-  id,
-  label,
-  description,
-  placeholder,
-  values,
-  variant = "secondary",
-  onChange,
-}: ChipListEditorProps) {
-  const [draft, setDraft] = React.useState("")
-
-  const handleAdd = () => {
-    const trimmed = draft.trim()
-    if (!trimmed) return
-    if (values.some((item) => item.toLowerCase() === trimmed.toLowerCase())) {
-      setDraft("")
-      return
-    }
-    onChange([...values, trimmed])
-    setDraft("")
-  }
-
-  return (
-    <Field>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <FieldDescription>{description}</FieldDescription>
-      <div className="flex gap-2">
-        <Input
-          id={id}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault()
-              handleAdd()
-            }
-          }}
-          placeholder={placeholder}
-        />
-        <Button type="button" variant="outline" onClick={handleAdd}>
-          <PlusIcon data-icon="inline-start" />
-          Agregar
-        </Button>
-      </div>
-      {values.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {values.map((item) => (
-            <Badge key={item} variant={variant}>
-              <span>{item}</span>
-              <button
-                type="button"
-                aria-label={`Quitar ${item}`}
-                onClick={() => onChange(values.filter((v) => v !== item))}
-                className="inline-flex cursor-pointer items-center justify-center rounded-full opacity-75 transition-opacity hover:opacity-100"
-              >
-                <XIcon />
-              </button>
-            </Badge>
-          ))}
-        </div>
-      )}
-    </Field>
-  )
-}
-
 function toDraft(config: TrackScoringConfigView): ScoringDraft {
   const scoring = config.lexical_scoring
+  const cv = config.cv_settings
+  const salary = config.salary_expectation
+  const answers = config.form_answers
   return {
     display_name: config.display_name,
+    purpose: config.purpose ?? "",
     enabled: config.enabled,
     is_default: config.is_default,
     cv_enabled: config.cv_enabled ?? null,
     experience_level: config.experience_level ?? "any",
+    work_modes: [...(config.work_modes ?? [])],
+    salary_expectation: {
+      min: salary?.min ?? null,
+      max: salary?.max ?? null,
+      currency: salary?.currency ?? "",
+      period: salary?.period ?? "monthly",
+    },
+    availability: config.availability ?? "",
+    form_answers: {
+      introduction: answers?.introduction ?? "",
+      salary_note: answers?.salary_note ?? "",
+      availability_note: answers?.availability_note ?? "",
+    },
+    cv_settings: {
+      theme: cv?.theme ?? "classic",
+      max_pages: cv?.max_pages ?? 1,
+      locale: cv?.locale ?? "",
+      default_language: cv?.default_language ?? "es",
+      underline_links: cv?.underline_links ?? true,
+      evidence_tags: [...(cv?.evidence_tags ?? [])],
+    },
     ingestors: [...(config.ingestors ?? [])],
     search_queries: [...(config.search_queries ?? [])],
     target_roles: [...(config.target_roles ?? [])],
@@ -379,10 +333,38 @@ export function KeywordScoringEditor({
 
   const handleSave = async () => {
     if (!trackId) return
+    const cleanDisplayName = draft.display_name.trim()
+    if (!cleanDisplayName) {
+      const msg = "El nombre visible del perfil no puede estar vacío."
+      setSaveError(msg)
+      toast.add({ title: "Revisá los datos del perfil", description: msg, type: "error" })
+      return
+    }
+    const { min: salMin, max: salMax } = draft.salary_expectation
+    if (salMin !== null && salMax !== null && salMin > salMax) {
+      const msg = "El salario mínimo no puede ser mayor que el salario máximo."
+      setSaveError(msg)
+      toast.add({ title: "Revisá la expectativa salarial", description: msg, type: "error" })
+      return
+    }
     setSaving(true)
     setSaveError(null)
     try {
-      const payload: TrackScoringUpdateRequest = draft
+      const payload: TrackScoringUpdateRequest = {
+        ...draft,
+        display_name: cleanDisplayName,
+        purpose: draft.purpose.trim(),
+        availability: draft.availability.trim(),
+        salary_expectation: {
+          ...draft.salary_expectation,
+          currency: draft.salary_expectation.currency.trim().toUpperCase(),
+        },
+        form_answers: {
+          introduction: draft.form_answers.introduction.trim(),
+          salary_note: draft.form_answers.salary_note.trim(),
+          availability_note: draft.form_answers.availability_note.trim(),
+        },
+      }
       const result = await updateUserTrackScoring(userId, trackId, payload)
       setDraft(toDraft(result.config))
       setAvailableIngestors(result.config.available_ingestors ?? [])
@@ -462,6 +444,18 @@ export function KeywordScoringEditor({
         onMutateDraft={mutateDraft}
         onUserUpdated={onUserUpdated}
       />
+
+      {(draft.cv_enabled ?? user.cv_enabled) && (
+        <TrackCvSettingsCard
+          userId={userId}
+          activeTrack={activeTrack}
+          draft={draft}
+          dirty={dirty}
+          onMutateDraft={mutateDraft}
+        />
+      )}
+
+      <TrackConditionsCard draft={draft} onMutateDraft={mutateDraft} />
 
       <ScoringFormulaCard
         draft={draft}

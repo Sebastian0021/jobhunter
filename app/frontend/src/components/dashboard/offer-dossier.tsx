@@ -4,9 +4,11 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   ClipboardCopyIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   FileDownIcon,
   FileTextIcon,
+  LanguagesIcon,
   MailIcon,
   MapPinIcon,
   ShieldAlertIcon,
@@ -44,14 +46,17 @@ import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { toast } from "@/components/ui/toast"
 import {
   ApiError,
   type ApplicationStatus,
+  type CvLanguageOption,
   type JobDetailResponse,
   type QaViolationView,
   type TrackSummary,
   type UserSummary,
+  enrichUserJob,
   getUserCvPdfUrl,
   prepareUserJobCv,
   rejectUserJob,
@@ -61,12 +66,14 @@ import {
 import {
   ALL_APPLICATION_STATUSES,
   APPLICATION_STATUS_LABELS,
+  CV_LANGUAGE_LABELS,
   WORK_MODE_LABELS,
   formatAnswerLabel,
   formatSalaryRange,
   formatShortDate,
   formatSignedWeight,
   gradeBadgeVariant,
+  resolveCvPdfLinks,
   statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
@@ -79,7 +86,10 @@ interface OfferDossierProps {
   loading: boolean
   activeTrack: TrackSummary | null
   onMutated: () => Promise<void>
+  onDetailUpdated?: (detail: JobDetailResponse) => void
 }
+
+const CV_LANGUAGE_OPTIONS: CvLanguageOption[] = ["es", "en", "both"]
 
 export function OfferDossier({
   userId,
@@ -88,6 +98,7 @@ export function OfferDossier({
   loading,
   activeTrack,
   onMutated,
+  onDetailUpdated,
 }: OfferDossierProps) {
   const trackId =
     activeTrack?.track_id ??
@@ -106,13 +117,18 @@ export function OfferDossier({
   )
 
   const cvEnabled = activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled
+  const defaultCvLanguage: CvLanguageOption = activeTrack?.cv_settings?.default_language ?? "es"
 
   const [scoring, setScoring] = React.useState(false)
   const [preparing, setPreparing] = React.useState(false)
+  const [enriching, setEnriching] = React.useState(false)
   const [savingApp, setSavingApp] = React.useState(false)
   const [rejecting, setRejecting] = React.useState(false)
   const [confirmReject, setConfirmReject] = React.useState(false)
-  const [advancedOpen, setAdvancedOpen] = React.useState(() => Boolean(currentApp?.has_cv_pdf))
+  const [cvLanguage, setCvLanguage] = React.useState<CvLanguageOption>(defaultCvLanguage)
+  const [advancedOpen, setAdvancedOpen] = React.useState(() =>
+    Boolean(currentApp?.has_cv_pdf || Object.keys(currentApp?.cv_variants ?? {}).length > 0)
+  )
   const [notes, setNotes] = React.useState(() => currentApp?.notes ?? "")
   const [statusValue, setStatusValue] = React.useState<ApplicationStatus>(
     () => currentApp?.status ?? "shortlisted"
@@ -120,6 +136,10 @@ export function OfferDossier({
   const [evidenceCount, setEvidenceCount] = React.useState<number | null>(null)
   const [qaViolations, setQaViolations] = React.useState<QaViolationView[]>([])
   const [actionError, setActionError] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    setCvLanguage(defaultCvLanguage)
+  }, [defaultCvLanguage])
 
   if (loading) {
     return (
@@ -160,10 +180,12 @@ export function OfferDossier({
 
   const { job } = detail
   const salaryLabel = formatSalaryRange(job.salary_min, job.salary_max, job.currency)
-  const pdfUrl =
+  const fallbackPdfUrl =
     cvEnabled && currentApp?.has_cv_pdf && trackId
       ? (currentApp.cv_download_url ?? getUserCvPdfUrl(userId, job.id, trackId))
       : null
+  const cvPdfLinks = cvEnabled ? resolveCvPdfLinks(currentApp, fallbackPdfUrl) : []
+  const hasAnyCvPdf = cvPdfLinks.length > 0
 
   const statusSelectItems = ALL_APPLICATION_STATUSES.map((st) => ({
     label: APPLICATION_STATUS_LABELS[st],
@@ -229,17 +251,63 @@ export function OfferDossier({
     }
   }
 
+  const handleEnrichDescription = async () => {
+    setEnriching(true)
+    setActionError(null)
+    try {
+      const result = await enrichUserJob(userId, job.id, trackId ?? undefined)
+      onDetailUpdated?.(result.detail)
+      const delta = result.new_length - result.previous_length
+      if (result.enriched && delta > 0) {
+        toast.add({
+          title: "Descripción completa cargada",
+          description: `Se sumaron +${delta} caracteres (${result.new_length} en total) y se recalculó el puntaje léxico.`,
+          type: "success",
+        })
+      } else if (result.enriched) {
+        toast.add({
+          title: "Descripción actualizada",
+          description: `${result.new_length} caracteres disponibles · puntaje léxico recalculado.`,
+          type: "success",
+        })
+      } else {
+        toast.add({
+          title: "La descripción ya estaba completa",
+          description: `El portal no devolvió texto adicional (${result.new_length} caracteres).`,
+          type: "info",
+        })
+      }
+      await onMutated()
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "No se pudo descargar la descripción completa."
+      setActionError(msg)
+      toast.add({
+        title: "Error al cargar descripción completa",
+        description: msg,
+        type: "error",
+      })
+    } finally {
+      setEnriching(false)
+    }
+  }
+
   const handlePrepareCv = async () => {
     if (!trackId) return
     setPreparing(true)
     setQaViolations([])
     setActionError(null)
     try {
-      const result = await prepareUserJobCv(userId, job.id, trackId)
+      const result = await prepareUserJobCv(userId, job.id, trackId, cvLanguage)
       setEvidenceCount(result.evidence_ids_used.length)
+      const pageSummary = Object.entries(result.page_counts ?? {})
+        .map(([lang, pages]) => `${lang.toUpperCase()} (${pages} pág.)`)
+        .join(" · ")
       toast.add({
         title: "CV verificado y listo para descargar",
-        description: `${result.evidence_ids_used.length} evidencias validadas sin alucinaciones.`,
+        description: pageSummary
+          ? `${pageSummary} — ${result.evidence_ids_used.length} evidencias validadas.`
+          : `${result.evidence_ids_used.length} evidencias validadas sin alucinaciones.`,
         type: "success",
       })
       await onMutated()
@@ -594,6 +662,32 @@ export function OfferDossier({
             <CollapsibleContent className="border-t px-4 py-4">
               <div className="flex flex-col gap-4">
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <LanguagesIcon className="size-3.5" aria-hidden="true" />
+                    <span>Idioma del CV:</span>
+                  </div>
+                  <ToggleGroup
+                    size="sm"
+                    variant="outline"
+                    spacing={0}
+                    aria-label="Idioma del CV a generar"
+                    value={[cvLanguage]}
+                    onValueChange={(next) => {
+                      const chosen = next[0]
+                      if (chosen === "es" || chosen === "en" || chosen === "both") {
+                        setCvLanguage(chosen)
+                      }
+                    }}
+                  >
+                    {CV_LANGUAGE_OPTIONS.map((lang) => (
+                      <ToggleGroupItem key={lang} value={lang}>
+                        {CV_LANGUAGE_LABELS[lang]}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     size="sm"
                     variant="default"
@@ -605,7 +699,9 @@ export function OfferDossier({
                     ) : (
                       <ShieldCheckIcon data-icon="inline-start" />
                     )}
-                    {pdfUrl ? "Regenerar CV y respuestas" : "Preparar CV PDF"}
+                    {hasAnyCvPdf
+                      ? `Regenerar CV (${CV_LANGUAGE_LABELS[cvLanguage]})`
+                      : `Preparar CV (${CV_LANGUAGE_LABELS[cvLanguage]})`}
                   </Button>
 
                   <Button
@@ -622,17 +718,18 @@ export function OfferDossier({
                     {currentMatch?.scored_at ? "Recalificar con IA" : "Evaluar con IA"}
                   </Button>
 
-                  {pdfUrl && (
+                  {cvPdfLinks.map((variant) => (
                     <Button
+                      key={variant.lang}
                       size="sm"
                       variant="outline"
-                      render={<a href={pdfUrl} target="_blank" rel="noreferrer" />}
+                      render={<a href={variant.url} target="_blank" rel="noreferrer" />}
                       nativeButton={false}
                     >
                       <FileDownIcon data-icon="inline-start" />
-                      Descargar PDF
+                      {variant.label ? `Descargar PDF (${variant.label})` : "Descargar PDF"}
                     </Button>
-                  )}
+                  ))}
                 </div>
 
                 {qaViolations.length > 0 && (
@@ -695,7 +792,7 @@ export function OfferDossier({
                   </div>
                 )}
 
-                {(pdfUrl || formAnswerEntries.length > 0) && (
+                {(hasAnyCvPdf || formAnswerEntries.length > 0) && (
                   <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">
@@ -742,8 +839,29 @@ export function OfferDossier({
 
         <Separator />
 
-        <section className="flex flex-col gap-2">
-          <h3 className="text-sm font-medium text-foreground">Descripción de la oferta</h3>
+        <section className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-medium text-foreground">Descripción de la oferta</h3>
+              <Badge variant="outline" className="font-mono">
+                {detail.description_raw.length} caracteres
+              </Badge>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={enriching}
+              onClick={() => void handleEnrichDescription()}
+            >
+              {enriching ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <DownloadIcon data-icon="inline-start" />
+              )}
+              Cargar descripción completa
+            </Button>
+          </div>
           <div className="max-w-[72ch] text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {detail.description_raw || "Sin descripción detallada disponible."}
           </div>

@@ -1,5 +1,11 @@
 /** Agnostic formatting helpers (zero hardcoded currencies, countries, or profiles). */
-import type { ApplicationStatus, ScoreGrade } from "@/lib/api"
+import type {
+  ApplicationStatus,
+  ApplicationSummaryView,
+  CvLanguageOption,
+  SalaryPeriod,
+  ScoreGrade,
+} from "@/lib/api"
 
 export const APPLICATION_STATUS_LABELS: Record<ApplicationStatus, string> = {
   new: "Nueva",
@@ -34,6 +40,54 @@ export const WORK_MODE_LABELS: Record<string, string> = {
   remote: "Remoto",
   hybrid: "Híbrido",
   onsite: "Presencial",
+}
+
+export const CV_LANGUAGE_LABELS: Record<CvLanguageOption, string> = {
+  es: "Español",
+  en: "Inglés",
+  both: "Ambos",
+}
+
+export const SALARY_PERIOD_LABELS: Record<SalaryPeriod, string> = {
+  hourly: "Por hora",
+  monthly: "Mensual",
+  yearly: "Anual",
+}
+
+export interface CvPdfVariantLink {
+  lang: string
+  label: string
+  url: string
+}
+
+const VARIANT_ORDER = ["es", "en"]
+
+export function resolveCvPdfLinks(
+  application: ApplicationSummaryView | null | undefined,
+  fallbackUrl: string | null
+): CvPdfVariantLink[] {
+  if (!application) return []
+  const variants = application.cv_variants ?? {}
+  const entries = Object.entries(variants).filter(([, url]) => Boolean(url && url.trim()))
+  if (entries.length > 0) {
+    entries.sort(([langA], [langB]) => {
+      const idxA = VARIANT_ORDER.indexOf(langA.toLowerCase())
+      const idxB = VARIANT_ORDER.indexOf(langB.toLowerCase())
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB
+      if (idxA !== -1) return -1
+      if (idxB !== -1) return 1
+      return langA.localeCompare(langB)
+    })
+    return entries.map(([lang, url]) => ({
+      lang,
+      label: lang.toUpperCase(),
+      url,
+    }))
+  }
+  if (application.has_cv_pdf && fallbackUrl) {
+    return [{ lang: "default", label: "", url: fallbackUrl }]
+  }
+  return []
 }
 
 const KNOWN_ANSWER_LABELS: Record<string, string> = {

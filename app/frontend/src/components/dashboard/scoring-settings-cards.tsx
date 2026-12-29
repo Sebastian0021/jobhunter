@@ -33,13 +33,17 @@ import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { toast } from "@/components/ui/toast"
 import {
   type CleanupResponse,
+  type CvLanguageOption,
+  type SalaryPeriod,
   type TrackScoringConfigView,
   type TrackSummary,
   type UserSummary,
+  type WorkMode,
   runUserCleanup,
   updateUser,
 } from "@/lib/api"
@@ -48,10 +52,32 @@ export type ExperienceLevelValue = TrackScoringConfigView["experience_level"]
 
 export interface ScoringDraft {
   display_name: string
+  purpose: string
   enabled: boolean
   is_default: boolean
   cv_enabled: boolean | null
   experience_level: ExperienceLevelValue
+  work_modes: WorkMode[]
+  salary_expectation: {
+    min: number | null
+    max: number | null
+    currency: string
+    period: SalaryPeriod
+  }
+  availability: string
+  form_answers: {
+    introduction: string
+    salary_note: string
+    availability_note: string
+  }
+  cv_settings: {
+    theme: string
+    max_pages: number
+    locale: string
+    default_language: CvLanguageOption
+    underline_links: boolean
+    evidence_tags: string[]
+  }
   ingestors: string[]
   search_queries: string[]
   target_roles: string[]
@@ -109,28 +135,19 @@ export function UserAndTrackSettingsCard({
   onMutateDraft,
   onUserUpdated,
 }: UserAndTrackSettingsCardProps) {
-  const userKey = `${user.user_id}:${user.display_name}:${user.default_max_active_days}`
+  const userKey = `${user.user_id}:${user.display_name}`
   const [userDraft, setUserDraft] = React.useState<{
     key: string
     displayName: string
-    defaultMaxDays: string
   } | null>(null)
   const [savingUser, setSavingUser] = React.useState(false)
   const [togglingUserCv, setTogglingUserCv] = React.useState(false)
 
   const displayName = userDraft?.key === userKey ? userDraft.displayName : user.display_name
-  const defaultMaxDays =
-    userDraft?.key === userKey ? userDraft.defaultMaxDays : String(user.default_max_active_days)
 
-  const setDisplayName = (value: string) =>
-    setUserDraft({ key: userKey, displayName: value, defaultMaxDays })
-  const setDefaultMaxDays = (value: string) =>
-    setUserDraft({ key: userKey, displayName, defaultMaxDays: value })
+  const setDisplayName = (value: string) => setUserDraft({ key: userKey, displayName: value })
 
-  const parsedDefaultDays = Number.parseInt(defaultMaxDays, 10)
-  const userTextDirty =
-    displayName.trim() !== user.display_name ||
-    (Number.isFinite(parsedDefaultDays) && parsedDefaultDays !== user.default_max_active_days)
+  const userTextDirty = displayName.trim() !== user.display_name
 
   const handleToggleUserCv = async (checked: boolean) => {
     setTogglingUserCv(true)
@@ -159,23 +176,15 @@ export function UserAndTrackSettingsCard({
       toast.add({ title: "El nombre visible no puede estar vacío", type: "error" })
       return
     }
-    if (!Number.isFinite(parsedDefaultDays) || parsedDefaultDays < 1 || parsedDefaultDays > 365) {
-      toast.add({
-        title: "Los días límite por defecto deben estar entre 1 y 365",
-        type: "error",
-      })
-      return
-    }
     setSavingUser(true)
     try {
       const updated = await updateUser(user.user_id, {
         display_name: cleanName,
-        default_max_active_days: parsedDefaultDays,
       })
       onUserUpdated(updated)
       toast.add({
         title: "Ajustes de usuario guardados",
-        description: `${updated.display_name} · límite por defecto ${updated.default_max_active_days} días.`,
+        description: `Nombre visible actualizado a ${updated.display_name}.`,
         type: "success",
       })
     } catch (err) {
@@ -262,29 +271,15 @@ export function UserAndTrackSettingsCard({
               />
             </Field>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_140px]">
-              <Field>
-                <FieldLabel htmlFor="user-display-name">Nombre visible</FieldLabel>
-                <Input
-                  id="user-display-name"
-                  value={displayName}
-                  onChange={(event) => setDisplayName(event.target.value)}
-                  placeholder="Tu nombre visible"
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="user-default-days">Días por defecto</FieldLabel>
-                <Input
-                  id="user-default-days"
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={defaultMaxDays}
-                  onChange={(event) => setDefaultMaxDays(event.target.value)}
-                  className="font-mono"
-                />
-              </Field>
-            </div>
+            <Field>
+              <FieldLabel htmlFor="user-display-name">Nombre visible</FieldLabel>
+              <Input
+                id="user-display-name"
+                value={displayName}
+                onChange={(event) => setDisplayName(event.target.value)}
+                placeholder="Tu nombre visible"
+              />
+            </Field>
 
             <div className="flex justify-end">
               <Button
@@ -316,6 +311,35 @@ export function UserAndTrackSettingsCard({
           </div>
 
           <FieldGroup className="gap-3">
+            <Field>
+              <FieldLabel htmlFor="track-display-name">Nombre visible del perfil</FieldLabel>
+              <Input
+                id="track-display-name"
+                value={draft.display_name}
+                onChange={(event) =>
+                  onMutateDraft((cur) => ({ ...cur, display_name: event.target.value }))
+                }
+                placeholder="ej. Backend & Cloud"
+              />
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="track-purpose">Propósito / Orientación del perfil</FieldLabel>
+              <FieldDescription>
+                Explicá qué tipo de oportunidades buscás con este perfil; orienta el armado del CV
+                y las evaluaciones.
+              </FieldDescription>
+              <Textarea
+                id="track-purpose"
+                rows={3}
+                value={draft.purpose}
+                onChange={(event) =>
+                  onMutateDraft((cur) => ({ ...cur, purpose: event.target.value }))
+                }
+                placeholder="ej. Perfil principal enfocado en producto y backend Python remoto; evitar consultoras con guardias 24/7."
+              />
+            </Field>
+
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <Field orientation="horizontal" className="justify-between rounded-lg border p-3">
                 <FieldContent>
@@ -346,10 +370,10 @@ export function UserAndTrackSettingsCard({
               </Field>
             </div>
 
-            <Field>
-              <FieldLabel>CV PDF en este perfil</FieldLabel>
+            <Field className="rounded-lg border bg-muted/20 p-3">
+              <FieldLabel className="text-xs">Excepción para este perfil (CV PDF)</FieldLabel>
               <FieldDescription>
-                Estado efectivo actual:{" "}
+                Por defecto sigue el switch general del usuario ({user.cv_enabled ? "activado" : "desactivado"}). Estado efectivo:{" "}
                 <span className="font-medium text-foreground">
                   {effectiveCvEnabled ? "activado" : "desactivado"}
                 </span>
@@ -359,7 +383,7 @@ export function UserAndTrackSettingsCard({
                 size="sm"
                 variant="outline"
                 spacing={0}
-                aria-label="CV PDF en este perfil"
+                aria-label="Excepción de CV PDF para este perfil"
                 value={[cvModeValue]}
                 onValueChange={(next) => {
                   const chosen = next[0]

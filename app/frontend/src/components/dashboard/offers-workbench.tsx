@@ -78,6 +78,7 @@ interface OffersWorkbenchProps {
   selectedDetail: JobDetailResponse | null
   detailLoading: boolean
   onMutated: () => Promise<void>
+  onDetailUpdated: (detail: JobDetailResponse) => void
   onManualOfferCreated: (jobId: number) => Promise<void>
 }
 
@@ -115,6 +116,7 @@ export function OffersWorkbench({
   selectedDetail,
   detailLoading,
   onMutated,
+  onDetailUpdated,
   onManualOfferCreated,
 }: OffersWorkbenchProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
@@ -364,12 +366,18 @@ export function OffersWorkbench({
                         </Badge>
                       )}
                       {(activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled) &&
-                        application?.has_cv_pdf && (
-                        <Badge variant="secondary">
-                          <FileCheck2Icon data-icon="inline-start" />
-                          PDF
-                        </Badge>
-                      )}
+                        (application?.has_cv_pdf ||
+                          Object.keys(application?.cv_variants ?? {}).length > 0) && (
+                          <Badge variant="secondary">
+                            <FileCheck2Icon data-icon="inline-start" />
+                            {Object.keys(application?.cv_variants ?? {}).length > 0
+                              ? `PDF ${Object.keys(application?.cv_variants ?? {})
+                                  .map((k) => k.toUpperCase())
+                                  .sort()
+                                  .join("/")}`
+                              : "PDF"}
+                          </Badge>
+                        )}
                       <span className="ml-auto font-mono text-[11px] text-muted-foreground">
                         {formatShortDate(job.published_at ?? job.ingested_at)}
                       </span>
@@ -383,13 +391,14 @@ export function OffersWorkbench({
 
         <div className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <OfferDossier
-            key={`desktop:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications[0]?.updated_at ?? ""}`}
+            key={`desktop:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications.map((a) => `${a.track_id}:${a.updated_at}:${Object.keys(a.cv_variants ?? {}).join(",")}`).join("|") ?? ""}`}
             userId={userId}
             user={user}
             detail={selectedDetail}
             loading={detailLoading}
             activeTrack={activeTrack}
             onMutated={onMutated}
+            onDetailUpdated={onDetailUpdated}
           />
         </div>
       </div>
@@ -404,13 +413,14 @@ export function OffersWorkbench({
           </SheetHeader>
           <div className="px-4 pb-6">
             <OfferDossier
-              key={`mobile:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications[0]?.updated_at ?? ""}`}
+              key={`mobile:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications.map((a) => `${a.track_id}:${a.updated_at}:${Object.keys(a.cv_variants ?? {}).join(",")}`).join("|") ?? ""}`}
               userId={userId}
               user={user}
               detail={selectedDetail}
               loading={detailLoading}
               activeTrack={activeTrack}
               onMutated={onMutated}
+              onDetailUpdated={onDetailUpdated}
             />
           </div>
         </SheetContent>
