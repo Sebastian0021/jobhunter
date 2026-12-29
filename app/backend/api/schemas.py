@@ -9,8 +9,10 @@ from pydantic import ConfigDict, Field
 
 from app.shared.contracts import (
     ApplicationStatus,
+    CvLanguageOption,
     CvSettings,
     ExperienceLevel,
+    FormAnswers,
     LexicalMatchBreakdown,
     LexicalScoringConfig,
     SalaryExpectation,
@@ -78,6 +80,7 @@ class UserUpdateRequest(ApiModel):
 class TrackSummary(ApiModel):
     track_id: TrackSlug
     display_name: str
+    purpose: str = ""
     enabled: bool
     is_default: bool = False
     cv_enabled: bool | None = None
@@ -120,6 +123,7 @@ class ApplicationSummaryView(ApiModel):
     status: ApplicationStatus
     has_cv_pdf: bool = False
     cv_download_url: str | None = None
+    cv_variants: dict[str, str] = Field(default_factory=dict)
     form_answers: dict[str, str] = Field(default_factory=dict)
     notes: str | None = None
     applied_at: datetime | None = None
@@ -161,6 +165,14 @@ class JobDetailResponse(ApiModel):
     applications: list[ApplicationSummaryView] = Field(default_factory=list)
 
 
+class EnrichJobResponse(ApiModel):
+    enriched: bool
+    previous_length: int = Field(ge=0)
+    new_length: int = Field(ge=0)
+    recalculated_matches: int = Field(default=0, ge=0)
+    detail: JobDetailResponse
+
+
 class KanbanApplicationItem(ApiModel):
     job: JobSummaryView
     match: TrackMatchView | None = None
@@ -191,9 +203,20 @@ class CvHallucinationErrorResponse(ApiModel):
     violations: list[QaViolationView] = Field(default_factory=list)
 
 
+class PrepareCvRequest(ApiModel):
+    track_id: TrackSlug
+    language: CvLanguageOption = "es"
+
+
+class PrepareCvOptionsRequest(ApiModel):
+    language: CvLanguageOption | None = None
+
+
 class PrepareCvResponse(ApiModel):
     application: ApplicationSummaryView
     cv_download_url: str
+    cv_variants: dict[str, str] = Field(default_factory=dict)
+    page_counts: dict[str, int] = Field(default_factory=dict)
     form_answers: dict[str, str] = Field(default_factory=dict)
     evidence_ids_used: list[str] = Field(default_factory=list)
 
@@ -207,6 +230,7 @@ class ApplicationUpdateRequest(ApiModel):
 class TrackScoringConfigView(ApiModel):
     track_id: TrackSlug
     display_name: str
+    purpose: str = ""
     enabled: bool = False
     is_default: bool = False
     cv_enabled: bool | None = None
@@ -220,11 +244,17 @@ class TrackScoringConfigView(ApiModel):
     preferred_keywords: list[str] = Field(default_factory=list)
     dealbreakers: list[str] = Field(default_factory=list)
     locations: list[str] = Field(default_factory=list)
+    work_modes: list[WorkMode] = Field(default_factory=list)
+    salary_expectation: SalaryExpectation = Field(default_factory=SalaryExpectation)
+    availability: str = ""
+    form_answers: FormAnswers = Field(default_factory=FormAnswers)
+    cv_settings: CvSettings = Field(default_factory=CvSettings)
     lexical_scoring: LexicalScoringConfig = Field(default_factory=LexicalScoringConfig)
 
 
 class TrackScoringUpdateRequest(ApiModel):
     display_name: str | None = Field(default=None, min_length=1)
+    purpose: str | None = None
     enabled: bool | None = None
     is_default: bool | None = None
     cv_enabled: bool | None = None
@@ -236,6 +266,11 @@ class TrackScoringUpdateRequest(ApiModel):
     preferred_keywords: list[str] = Field(default_factory=list)
     dealbreakers: list[str] = Field(default_factory=list)
     locations: list[str] = Field(default_factory=list)
+    work_modes: list[WorkMode] | None = None
+    salary_expectation: SalaryExpectation | None = None
+    availability: str | None = None
+    form_answers: FormAnswers | None = None
+    cv_settings: CvSettings | None = None
     lexical_scoring: LexicalScoringConfig = Field(default_factory=LexicalScoringConfig)
 
 
@@ -280,6 +315,7 @@ class CleanupResponse(ApiModel):
 
 class IngestRunRequest(ApiModel):
     track_id: TrackSlug | None = None
+    track_ids: list[TrackSlug] | None = None
     ingestor_ids: list[str] | None = None
     clean_before: bool = True
     recalculate_after: bool = True
@@ -310,6 +346,7 @@ class IngestRunStatusView(ApiModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     track_id: TrackSlug | None = None
+    track_ids: list[TrackSlug] | None = None
     ingestor_ids: list[str] | None = None
     current: int = Field(default=0, ge=0)
     total: int = Field(default=0, ge=0)
@@ -363,6 +400,7 @@ class CertificationEntryInput(ApiModel):
     name: str
     issuer: str = ""
     date: str = ""
+    url: str = ""
     tags: list[str] = Field(default_factory=list)
 
 

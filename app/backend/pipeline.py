@@ -254,19 +254,45 @@ def _upsert_job_match(
     return result
 
 
+def _resolve_requested_track_ids(
+    bundle: RuntimeBundle,
+    *,
+    track_id: str | None = None,
+    track_ids: Sequence[str] | None = None,
+) -> list[str] | None:
+    if track_ids is None and track_id is None:
+        return None
+    ordered: list[str] = []
+    if track_ids is not None:
+        for raw in track_ids:
+            cleaned = raw.strip()
+            if cleaned and cleaned not in ordered:
+                ordered.append(cleaned)
+    if track_id is not None:
+        cleaned_single = track_id.strip()
+        if cleaned_single and cleaned_single not in ordered:
+            ordered.append(cleaned_single)
+    if not ordered:
+        msg = "track_ids cannot be empty"
+        raise ValueError(msg)
+    for tid in ordered:
+        if tid not in bundle.tracks:
+            msg = f"Unknown track_id {tid!r}"
+            raise KeyError(msg)
+    return ordered
+
+
 def _recalculate_lexical_scores_conn(
     conn: sqlite3.Connection,
     bundle: RuntimeBundle,
     *,
     track_id: str | None = None,
+    track_ids: Sequence[str] | None = None,
     now_utc: datetime | None = None,
 ) -> int:
-    if track_id is not None:
-        track = bundle.tracks.get(track_id)
-        if track is None:
-            msg = f"Unknown track_id {track_id!r}"
-            raise KeyError(msg)
-        target_tracks = [track]
+    selected_ids = _resolve_requested_track_ids(bundle, track_id=track_id, track_ids=track_ids)
+    if selected_ids is not None:
+        target_tracks = [bundle.tracks[tid] for tid in selected_ids]
     else:
         target_tracks = [t for t in bundle.tracks.values() if t.enabled]
 
@@ -335,19 +361,62 @@ def recalculate_lexical_scores(
     bundle: RuntimeBundle,
     *,
     track_id: str | None = None,
+    track_ids: Sequence[str] | None = None,
     now_utc: datetime | None = None,
 ) -> int:
     """Re-evaluate existing job_matches lexical scores without touching LLM columns."""
-    if track_id is not None and track_id not in bundle.tracks:
-        msg = f"Unknown track_id {track_id!r}"
-        raise KeyError(msg)
+    _resolve_requested_track_ids(bundle, track_id=track_id, track_ids=track_ids)
 
     user_id = bundle.user.user_id
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
         sync_user_to_db(conn, bundle.user)
         sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
-        return _recalculate_lexical_scores_conn(conn, bundle, track_id=track_id, now_utc=now_utc)
+        return _recalculate_lexical_scores_conn(
+            conn, bundle, track_id=track_id, track_ids=track_ids, now_utc=now_utc
+        )
+    finally:
+        conn.close()
+
+
+def recalculate_lexical_scores_for_job(
+    bundle: RuntimeBundle,
+    *,
+    job_id: int,
+    offer: JobOffer,
+    now_utc: datetime | None = None,
+) -> int:
+    """Re-evaluate lexical scores for one job across the user's tracks without touching AI."""
+    user_id = bundle.user.user_id
+    conn = init_db(bundle.env.jobhunter_db_path)
+    try:
+        sync_user_to_db(conn, bundle.user)
+        sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
+        existing_rows = conn.execute(
+            "SELECT track_id FROM job_matches WHERE user_id = ? AND job_id = ?;",
+            (user_id, job_id),
+        ).fetchall()
+        target_ids: list[str] = [
+            str(r["track_id"]) for r in existing_rows if str(r["track_id"]) in bundle.tracks
+        ]
+        for tid, track in bundle.tracks.items():
+            if not track.enabled or tid in target_ids:
+                continue
+            if not track.ingestors or offer.source_id in track.ingestors:
+                target_ids.append(tid)
+        if not target_ids:
+            return 0
+        with write_transaction(conn):
+            for tid in target_ids:
+                _upsert_job_match(
+                    conn,
+                    job_id=job_id,
+                    offer=offer,
+                    track=bundle.tracks[tid],
+                    user_id=user_id,
+                    now_utc=now_utc,
+                )
+        return len(target_ids)
     finally:
         conn.close()
 
@@ -357,12 +426,11 @@ def _clean_expired_jobs_conn(
     bundle: RuntimeBundle,
     *,
     track_id: str | None = None,
+    track_ids: Sequence[str] | None = None,
     max_days_override: int | None = None,
     now_utc: datetime | None = None,
 ) -> CleanupReport:
-    if track_id is not None and track_id not in bundle.tracks:
-        msg = f"Unknown track_id {track_id!r}"
-        raise KeyError(msg)
+    selected_ids = _resolve_requested_track_ids(bundle, track_id=track_id, track_ids=track_ids)
     if max_days_override is not None and max_days_override < 1:
         msg = f"max_days_override must be >= 1, got {max_days_override}"
         raise ValueError(msg)
@@ -370,9 +438,10 @@ def _clean_expired_jobs_conn(
     ref_now = _normalize_utc(now_utc)
     user_id = bundle.user.user_id
 
-    if track_id is not None:
+    if selected_ids is not None:
+        placeholders = ", ".join("?" for _ in selected_ids)
         rows = conn.execute(
-            """
+            f"""
             SELECT
                 jm.id AS match_id,
                 jm.job_id,
@@ -384,9 +453,9 @@ def _clean_expired_jobs_conn(
             JOIN jobs AS j ON j.id = jm.job_id
             LEFT JOIN applications AS a
               ON a.user_id = jm.user_id AND a.job_id = jm.job_id AND a.track_id = jm.track_id
-            WHERE jm.user_id = ? AND jm.track_id = ?;
+            WHERE jm.user_id = ? AND jm.track_id IN ({placeholders});
             """,
-            (user_id, track_id),
+            (user_id, *selected_ids),
         ).fetchall()
     else:
         rows = conn.execute(
@@ -874,13 +943,11 @@ def _resolve_pipeline_targets(
     registry: IngestorRegistry | None,
     only_ingestors: Sequence[str] | None,
     track_id: str | None,
+    track_ids: Sequence[str] | None = None,
 ) -> tuple[list[BaseIngestor], list[TrackProfile]]:
-    if track_id is not None:
-        track = bundle.tracks.get(track_id)
-        if track is None:
-            msg = f"Unknown track_id {track_id!r}"
-            raise KeyError(msg)
-        active_tracks = [track]
+    selected_ids = _resolve_requested_track_ids(bundle, track_id=track_id, track_ids=track_ids)
+    if selected_ids is not None:
+        active_tracks = [bundle.tracks[tid] for tid in selected_ids]
     else:
         active_tracks = [t for t in bundle.tracks.values() if t.enabled]
 
@@ -893,8 +960,8 @@ def _resolve_pipeline_targets(
     if only_ingestors is not None:
         allowed = {item.strip() for item in only_ingestors if item.strip()}
         resolved_ingestors = [ing for ing in resolved_ingestors if ing.ingestor_id in allowed]
-    elif track_id is not None and active_tracks[0].ingestors:
-        allowed = set(active_tracks[0].ingestors)
+    elif selected_ids is not None and active_tracks and all(t.ingestors for t in active_tracks):
+        allowed = {ing_id for t in active_tracks for ing_id in t.ingestors}
         resolved_ingestors = [ing for ing in resolved_ingestors if ing.ingestor_id in allowed]
 
     return resolved_ingestors, active_tracks
@@ -909,6 +976,7 @@ def run_ingestion_pipeline(
     healthchecks_client: HealthchecksClient | None = None,
     only_ingestors: Sequence[str] | None = None,
     track_id: str | None = None,
+    track_ids: Sequence[str] | None = None,
     clean_before: bool = True,
     recalculate_after: bool = True,
     on_event: Callable[[PipelineProgressEvent], None] | None = None,
@@ -921,6 +989,7 @@ def run_ingestion_pipeline(
         registry=registry,
         only_ingestors=only_ingestors,
         track_id=track_id,
+        track_ids=track_ids,
     )
     ref_now = _normalize_utc(now_utc)
     total_ingestors = len(resolved_ingestors)
@@ -947,7 +1016,11 @@ def run_ingestion_pipeline(
             sync_tracks_to_db(conn, bundle.tracks, user_id=user_id)
             if clean_before:
                 cleanup_report = _clean_expired_jobs_conn(
-                    conn, bundle, track_id=track_id, now_utc=ref_now
+                    conn,
+                    bundle,
+                    track_id=track_id,
+                    track_ids=track_ids,
+                    now_utc=ref_now,
                 )
                 _emit_progress(
                     on_event,
@@ -1039,7 +1112,11 @@ def run_ingestion_pipeline(
 
         if not dry_run and conn is not None and recalculate_after:
             recalculated_matches = _recalculate_lexical_scores_conn(
-                conn, bundle, track_id=track_id, now_utc=ref_now
+                conn,
+                bundle,
+                track_id=track_id,
+                track_ids=track_ids,
+                now_utc=ref_now,
             )
             _emit_progress(
                 on_event,
