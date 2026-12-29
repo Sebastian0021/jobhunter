@@ -20,6 +20,7 @@ TrackSlug = Annotated[str, Field(pattern=TRACK_SLUG_RE)]
 EvidenceId = Annotated[str, Field(pattern=EVIDENCE_ID_RE)]
 UtcTimeStr = Annotated[str, Field(pattern=HHMM_UTC_RE)]
 ExperienceLevel = Literal["any", "junior", "mid", "senior"]
+CvLanguageOption = Literal["es", "en", "both"]
 
 
 def _utc_now() -> datetime:
@@ -92,6 +93,21 @@ class UserProfile(StrictModel):
     default_max_active_days: int = Field(default=14, ge=1, le=365)
 
 
+class SocialNetworkEntry(StrictModel):
+    network: str = Field(min_length=1)
+    url_or_handle: str = Field(min_length=1)
+
+
+class UserContactProfile(StrictModel):
+    schema_version: Literal[1] = 1
+    full_name: str = ""
+    email: str = ""
+    phone: str = ""
+    location: str = ""
+    website: str = ""
+    social_networks: list[SocialNetworkEntry] = Field(default_factory=list)
+
+
 class SalaryExpectation(StrictModel):
     min: float | None = Field(default=None, ge=0)
     max: float | None = Field(default=None, ge=0)
@@ -110,6 +126,8 @@ class CvSettings(StrictModel):
     locale: str = ""
     theme: str = "classic"
     max_pages: int = Field(default=1, ge=1, le=5)
+    default_language: CvLanguageOption = "es"
+    underline_links: bool = True
     evidence_tags: list[str] = Field(default_factory=list)
 
 
@@ -180,6 +198,7 @@ class TrackProfile(StrictModel):
     schema_version: Literal[1] = 1
     track_id: TrackSlug
     display_name: str = ""
+    purpose: str = ""
     enabled: bool = False
     is_default: bool = False
     cv_enabled: bool | None = None
@@ -249,6 +268,7 @@ class CertificationEntry(StrictModel):
     name: str
     issuer: str = ""
     date: str = ""
+    url: str = ""
     tags: list[str] = Field(default_factory=list)
 
 
@@ -509,6 +529,7 @@ class TailoredCertificationItem(StrictModel):
     name: str = Field(min_length=1)
     issuer: str = ""
     date: str = ""
+    url: str = ""
 
 
 class TailoredLanguageItem(StrictModel):
