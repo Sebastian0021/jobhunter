@@ -1,10 +1,13 @@
 import * as React from "react"
 import {
+  BanIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
   ClipboardCopyIcon,
   ExternalLinkIcon,
   FileDownIcon,
   FileTextIcon,
+  MailIcon,
   MapPinIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
@@ -22,6 +25,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import {
@@ -43,10 +51,12 @@ import {
   type JobDetailResponse,
   type QaViolationView,
   type TrackSummary,
-  getCvPdfUrl,
-  prepareJobCv,
-  scoreJobForTrack,
-  updateApplication,
+  type UserSummary,
+  getUserCvPdfUrl,
+  prepareUserJobCv,
+  rejectUserJob,
+  scoreUserJobForTrack,
+  updateUserApplication,
 } from "@/lib/api"
 import {
   ALL_APPLICATION_STATUSES,
@@ -60,8 +70,11 @@ import {
   statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
+import { cn } from "@/lib/utils"
 
 interface OfferDossierProps {
+  userId: string
+  user: UserSummary
   detail: JobDetailResponse | null
   loading: boolean
   activeTrack: TrackSummary | null
@@ -69,6 +82,8 @@ interface OfferDossierProps {
 }
 
 export function OfferDossier({
+  userId,
+  user,
   detail,
   loading,
   activeTrack,
@@ -90,9 +105,17 @@ export function OfferDossier({
     [detail, trackId]
   )
 
+  const cvEnabled =
+    user.cv_enabled !== false &&
+    activeTrack?.cv_enabled !== false &&
+    (activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled)
+
   const [scoring, setScoring] = React.useState(false)
   const [preparing, setPreparing] = React.useState(false)
   const [savingApp, setSavingApp] = React.useState(false)
+  const [rejecting, setRejecting] = React.useState(false)
+  const [confirmReject, setConfirmReject] = React.useState(false)
+  const [advancedOpen, setAdvancedOpen] = React.useState(() => Boolean(currentApp?.has_cv_pdf))
   const [notes, setNotes] = React.useState(() => currentApp?.notes ?? "")
   const [statusValue, setStatusValue] = React.useState<ApplicationStatus>(
     () => currentApp?.status ?? "shortlisted"
@@ -128,8 +151,8 @@ export function OfferDossier({
               </EmptyMedia>
               <EmptyTitle>Seleccioná una oferta</EmptyTitle>
               <EmptyDescription>
-                Elegí cualquier vacante de la lista para revisar su compatibilidad ATS, generar
-                el CV verificado en PDF y copiar las respuestas listas para postular.
+                Elegí cualquier vacante de la lista para revisar su puntaje, abrir el aviso
+                original, registrar tu postulación o rechazarla definitivamente.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -141,19 +164,59 @@ export function OfferDossier({
   const { job } = detail
   const salaryLabel = formatSalaryRange(job.salary_min, job.salary_max, job.currency)
   const pdfUrl =
-    currentApp?.has_cv_pdf && trackId ? (currentApp.cv_download_url ?? getCvPdfUrl(job.id, trackId)) : null
+    cvEnabled && currentApp?.has_cv_pdf && trackId
+      ? (currentApp.cv_download_url ?? getUserCvPdfUrl(userId, job.id, trackId))
+      : null
 
   const statusSelectItems = ALL_APPLICATION_STATUSES.map((st) => ({
     label: APPLICATION_STATUS_LABELS[st],
     value: st,
   }))
 
+  const handleCopyText = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.add({ title: `Copiado: ${label}`, description: text, type: "success" })
+    } catch {
+      toast.add({
+        title: "No se pudo acceder al portapapeles",
+        description: "Seleccioná el texto manualmente para copiarlo.",
+        type: "warning",
+      })
+    }
+  }
+
+  const handleRejectPermanent = async () => {
+    if (!confirmReject) {
+      setConfirmReject(true)
+      return
+    }
+    setRejecting(true)
+    setActionError(null)
+    try {
+      await rejectUserJob(userId, job.id, trackId ?? undefined)
+      toast.add({
+        title: "Oferta rechazada definitivamente",
+        description: "No volverá a aparecer en tus próximas búsquedas.",
+        type: "success",
+      })
+      setConfirmReject(false)
+      await onMutated()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "No se pudo rechazar la oferta."
+      setActionError(msg)
+      toast.add({ title: "Error al rechazar", description: msg, type: "error" })
+    } finally {
+      setRejecting(false)
+    }
+  }
+
   const handleScore = async () => {
     if (!trackId) return
     setScoring(true)
     setActionError(null)
     try {
-      const match = await scoreJobForTrack(job.id, trackId)
+      const match = await scoreUserJobForTrack(userId, job.id, trackId)
       toast.add({
         title: `Oferta calificada: grado ${match.score_grade ?? "—"}`,
         description: match.score_numeric != null ? `Puntaje ${match.score_numeric}/100` : undefined,
@@ -175,7 +238,7 @@ export function OfferDossier({
     setQaViolations([])
     setActionError(null)
     try {
-      const result = await prepareJobCv(job.id, trackId)
+      const result = await prepareUserJobCv(userId, job.id, trackId)
       setEvidenceCount(result.evidence_ids_used.length)
       toast.add({
         title: "CV verificado y listo para descargar",
@@ -186,6 +249,7 @@ export function OfferDossier({
     } catch (err) {
       if (err instanceof ApiError && err.status === 422 && err.violations.length > 0) {
         setQaViolations(err.violations)
+        setAdvancedOpen(true)
         toast.add({
           title: "Compuerta anti-alucinación activada",
           description: "El borrador fue bloqueado antes de compilar el PDF.",
@@ -206,7 +270,7 @@ export function OfferDossier({
     setSavingApp(true)
     setActionError(null)
     try {
-      await updateApplication(job.id, trackId, {
+      await updateUserApplication(userId, job.id, trackId, {
         status: nextStatus,
         notes: notes.trim() || null,
       })
@@ -214,7 +278,7 @@ export function OfferDossier({
       toast.add({
         title:
           nextStatus === "applied"
-            ? "Postulación confirmada"
+            ? "Postulación registrada"
             : `Estado actualizado a ${APPLICATION_STATUS_LABELS[nextStatus]}`,
         type: "success",
       })
@@ -225,19 +289,6 @@ export function OfferDossier({
       toast.add({ title: "Error al guardar estado", description: msg, type: "error" })
     } finally {
       setSavingApp(false)
-    }
-  }
-
-  const handleCopyAnswer = async (label: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.add({ title: `Copiado: ${label}`, type: "success" })
-    } catch {
-      toast.add({
-        title: "No se pudo acceder al portapapeles",
-        description: "Seleccioná el texto manualmente para copiarlo.",
-        type: "warning",
-      })
     }
   }
 
@@ -270,12 +321,9 @@ export function OfferDossier({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {currentMatch?.score_grade && (
-              <Badge variant={gradeBadgeVariant(currentMatch.score_grade)}>
-                Grado {currentMatch.score_grade}
-                {currentMatch.score_numeric != null
-                  ? ` · ${Math.round(currentMatch.score_numeric)}`
-                  : ""}
+            {currentMatch?.lexical_score != null && (
+              <Badge variant="outline" className="font-mono">
+                {Math.round(currentMatch.lexical_score)} pts
               </Badge>
             )}
             {currentApp && (
@@ -291,76 +339,86 @@ export function OfferDossier({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="default"
-            disabled={!trackId || preparing}
-            onClick={handlePrepareCv}
+            render={<a href={job.url} target="_blank" rel="noreferrer" />}
+            nativeButton={false}
           >
-            {preparing ? (
-              <Spinner data-icon="inline-start" />
-            ) : (
-              <ShieldCheckIcon data-icon="inline-start" />
-            )}
-            {pdfUrl ? "Regenerar CV y respuestas" : "Preparar CV y respuestas"}
+            Abrir oferta original
+            <ExternalLinkIcon data-icon="inline-end" />
           </Button>
 
-          <Button
-            variant="secondary"
-            disabled={!trackId || scoring}
-            onClick={handleScore}
-          >
-            {scoring ? (
-              <Spinner data-icon="inline-start" />
-            ) : (
-              <SparklesIcon data-icon="inline-start" />
-            )}
-            {currentMatch?.scored_at ? "Recalificar oferta" : "Calificar oferta"}
-          </Button>
+          {trackId && (
+            <Button
+              variant="secondary"
+              disabled={savingApp}
+              onClick={() => void handleSaveApplication("applied")}
+            >
+              {savingApp ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <CheckCircle2Icon data-icon="inline-start" />
+              )}
+              Me postulé
+            </Button>
+          )}
 
-          {pdfUrl && (
+          {detail.contact_email && (
             <Button
               variant="outline"
-              render={<a href={pdfUrl} target="_blank" rel="noreferrer" />}
-              nativeButton={false}
+              onClick={() => void handleCopyText("Email de contacto", detail.contact_email!)}
             >
-              <FileDownIcon data-icon="inline-start" />
-              Descargar PDF
+              <MailIcon data-icon="inline-start" />
+              Copiar email
             </Button>
           )}
 
           <Button
-            variant="ghost"
-            render={<a href={job.url} target="_blank" rel="noreferrer" />}
-            nativeButton={false}
+            variant="destructive"
+            disabled={rejecting}
+            onClick={() => void handleRejectPermanent()}
           >
-            Abrir portal
-            <ExternalLinkIcon data-icon="inline-end" />
+            {rejecting ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <BanIcon data-icon="inline-start" />
+            )}
+            {confirmReject ? "Confirmar rechazo definitivo" : "Rechazar definitivamente"}
           </Button>
+
+          {confirmReject && !rejecting && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setConfirmReject(false)}
+            >
+              Cancelar
+            </Button>
+          )}
         </div>
+
+        {detail.contact_email && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/35 px-3 py-2 text-xs">
+            <div className="flex min-w-0 items-center gap-2">
+              <MailIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="text-muted-foreground">Email de contacto:</span>
+              <span className="truncate font-mono text-foreground">{detail.contact_email}</span>
+            </div>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void handleCopyText("Email de contacto", detail.contact_email!)}
+            >
+              <ClipboardCopyIcon data-icon="inline-start" />
+              Copiar
+            </Button>
+          </div>
+        )}
 
         {!trackId && (
           <Alert>
             <AlertTitle>Seleccioná un perfil para operar</AlertTitle>
             <AlertDescription>
-              Elegí un perfil activo en la barra superior para calificar esta oferta o compilar un
-              CV a medida.
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {qaViolations.length > 0 && (
-          <Alert variant="destructive">
-            <ShieldAlertIcon />
-            <AlertTitle>Bloqueado por compuerta anti-alucinación (qa_cv_gate)</AlertTitle>
-            <AlertDescription>
-              <div className="flex flex-col gap-1.5 pt-1">
-                <p>No se generó ningún PDF porque el borrador intentó incluir datos sin evidencia:</p>
-                <ul className="list-disc pl-4">
-                  {qaViolations.map((violation, index) => (
-                    <li key={`${violation.code}-${index}`} className="font-mono text-xs">
-                      [{violation.code}] {violation.field_path}: {violation.message}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              Elegí un perfil activo en la barra superior para registrar tu postulación o guardar
+              notas sobre esta oferta.
             </AlertDescription>
           </Alert>
         )}
@@ -378,7 +436,7 @@ export function OfferDossier({
             <section className="flex flex-col gap-3 rounded-lg border bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-medium text-foreground">
-                  Desglose del match léxico ($0)
+                  Desglose del puntaje
                 </h3>
                 <Badge variant="outline" className="font-mono">
                   {Math.round(
@@ -423,7 +481,7 @@ export function OfferDossier({
                     )}
                     {currentMatch.lexical_breakdown.source_bonus !== 0 && (
                       <span>
-                        Fuente{" "}
+                        Portal{" "}
                         <span className="font-mono text-foreground">
                           {formatSignedWeight(currentMatch.lexical_breakdown.source_bonus)}
                         </span>
@@ -442,165 +500,247 @@ export function OfferDossier({
             </section>
           )}
 
-        {currentMatch && (
-          <section className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-medium text-foreground">Evaluación ATS (IA)</h3>
-              <span className="font-mono text-xs text-muted-foreground">
-                {currentMatch.scored_at
-                  ? `Evaluada ${formatShortDate(currentMatch.scored_at)}`
-                  : "Pendiente de evaluación IA"}
-              </span>
-            </div>
-
-            {currentMatch.scored_at && currentMatch.rationale && (
-              <p className="max-w-[70ch] text-sm leading-relaxed text-muted-foreground">
-                {currentMatch.rationale}
-              </p>
-            )}
-
-            <div className="flex flex-col gap-2">
-              {currentMatch.ats_keywords_matched.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">Coinciden:</span>
-                  {currentMatch.ats_keywords_matched.map((kw) => (
-                    <Badge key={kw} variant="secondary">
-                      {kw}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              {currentMatch.ats_keywords_missing.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">Faltantes:</span>
-                  {currentMatch.ats_keywords_missing.map((kw) => (
-                    <Badge key={kw} variant="outline">
-                      {kw}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
-        {(pdfUrl || formAnswerEntries.length > 0) && (
-          <section className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-medium text-foreground">
-                Kit listo para postular
-              </h3>
-              {evidenceCount != null && (
-                <Badge variant="secondary" className="font-mono">
-                  {evidenceCount} evidencias verificadas
-                </Badge>
-              )}
-            </div>
-
-            {formAnswerEntries.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {formAnswerEntries.map(([key, value]) => {
-                  const label = formatAnswerLabel(key)
-                  return (
-                    <div
-                      key={key}
-                      className="flex flex-col gap-2 rounded-lg border bg-background p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-muted-foreground">{label}</span>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => handleCopyAnswer(label, value)}
-                        >
-                          <ClipboardCopyIcon data-icon="inline-start" />
-                          Copiar
-                        </Button>
-                      </div>
-                      <p className="max-w-[70ch] text-sm leading-relaxed whitespace-pre-wrap text-foreground">
-                        {value}
-                      </p>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
         {trackId && (
-          <>
-            <Separator />
-            <section className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-medium text-foreground">Seguimiento y notas</h3>
-                {currentApp?.applied_at && (
-                  <span className="font-mono text-xs text-muted-foreground">
-                    Postulada {formatShortDate(currentApp.applied_at)}
-                  </span>
+          <section className="flex flex-col gap-3 rounded-lg border bg-muted/25 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium text-foreground">Seguimiento en Kanban</h3>
+              {currentApp?.applied_at && (
+                <span className="font-mono text-xs text-muted-foreground">
+                  Postulada {formatShortDate(currentApp.applied_at)}
+                </span>
+              )}
+            </div>
+
+            <FieldGroup className="gap-3">
+              <Field>
+                <FieldLabel htmlFor="dossier-status">Estado</FieldLabel>
+                <Select
+                  items={statusSelectItems}
+                  value={statusValue}
+                  onValueChange={(next) => {
+                    if (next) setStatusValue(next as ApplicationStatus)
+                  }}
+                >
+                  <SelectTrigger id="dossier-status" className="w-56">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      {statusSelectItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="dossier-notes">Notas personales</FieldLabel>
+                <Textarea
+                  id="dossier-notes"
+                  value={notes}
+                  onChange={(event) => setNotes(event.target.value)}
+                  placeholder="Contacto de recruiting, fecha de entrevista o comentarios..."
+                  rows={2}
+                />
+              </Field>
+            </FieldGroup>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={savingApp}
+                onClick={() => void handleSaveApplication(statusValue)}
+              >
+                {savingApp && <Spinner data-icon="inline-start" />}
+                Guardar estado y notas
+              </Button>
+            </div>
+          </section>
+        )}
+
+        {cvEnabled && (
+          <Collapsible
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
+            className="rounded-lg border bg-muted/20"
+          >
+            <CollapsibleTrigger
+              render={
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/40"
+                />
+              }
+            >
+              <span className="flex items-center gap-2">
+                <SparklesIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                CV PDF y evaluación IA (opcional)
+                {currentMatch?.score_grade && (
+                  <Badge variant={gradeBadgeVariant(currentMatch.score_grade)} className="font-mono">
+                    IA {currentMatch.score_grade}
+                  </Badge>
+                )}
+              </span>
+              <ChevronDownIcon
+                className={cn(
+                  "size-4 text-muted-foreground transition-transform",
+                  advancedOpen && "rotate-180"
+                )}
+                aria-hidden="true"
+              />
+            </CollapsibleTrigger>
+
+            <CollapsibleContent className="border-t px-4 py-4">
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={!trackId || preparing}
+                    onClick={() => void handlePrepareCv()}
+                  >
+                    {preparing ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <ShieldCheckIcon data-icon="inline-start" />
+                    )}
+                    {pdfUrl ? "Regenerar CV y respuestas" : "Preparar CV PDF"}
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!trackId || scoring}
+                    onClick={() => void handleScore()}
+                  >
+                    {scoring ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <SparklesIcon data-icon="inline-start" />
+                    )}
+                    {currentMatch?.scored_at ? "Recalificar con IA" : "Evaluar con IA"}
+                  </Button>
+
+                  {pdfUrl && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      render={<a href={pdfUrl} target="_blank" rel="noreferrer" />}
+                      nativeButton={false}
+                    >
+                      <FileDownIcon data-icon="inline-start" />
+                      Descargar PDF
+                    </Button>
+                  )}
+                </div>
+
+                {qaViolations.length > 0 && (
+                  <Alert variant="destructive">
+                    <ShieldAlertIcon />
+                    <AlertTitle>Bloqueado por compuerta anti-alucinación (qa_cv_gate)</AlertTitle>
+                    <AlertDescription>
+                      <div className="flex flex-col gap-1.5 pt-1">
+                        <p>
+                          No se generó ningún PDF porque el borrador intentó incluir datos sin
+                          evidencia:
+                        </p>
+                        <ul className="list-disc pl-4">
+                          {qaViolations.map((violation, index) => (
+                            <li key={`${violation.code}-${index}`} className="font-mono text-xs">
+                              [{violation.code}] {violation.field_path}: {violation.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {currentMatch && (currentMatch.scored_at || currentMatch.rationale) && (
+                  <div className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">Evaluación ATS</span>
+                      {currentMatch.scored_at && (
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {formatShortDate(currentMatch.scored_at)}
+                        </span>
+                      )}
+                    </div>
+                    {currentMatch.rationale && (
+                      <p className="max-w-[70ch] text-xs leading-relaxed text-muted-foreground">
+                        {currentMatch.rationale}
+                      </p>
+                    )}
+                    {currentMatch.ats_keywords_matched.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-muted-foreground">Coinciden:</span>
+                        {currentMatch.ats_keywords_matched.map((kw) => (
+                          <Badge key={kw} variant="secondary">
+                            {kw}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {currentMatch.ats_keywords_missing.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-muted-foreground">Faltantes:</span>
+                        {currentMatch.ats_keywords_missing.map((kw) => (
+                          <Badge key={kw} variant="outline">
+                            {kw}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(pdfUrl || formAnswerEntries.length > 0) && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">
+                        Respuestas listas para postular
+                      </span>
+                      {evidenceCount != null && (
+                        <Badge variant="secondary" className="font-mono">
+                          {evidenceCount} evidencias verificadas
+                        </Badge>
+                      )}
+                    </div>
+                    {formAnswerEntries.map(([key, value]) => {
+                      const label = formatAnswerLabel(key)
+                      return (
+                        <div
+                          key={key}
+                          className="flex flex-col gap-1.5 rounded-lg border bg-background p-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-muted-foreground">
+                              {label}
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => void handleCopyText(label, value)}
+                            >
+                              <ClipboardCopyIcon data-icon="inline-start" />
+                              Copiar
+                            </Button>
+                          </div>
+                          <p className="max-w-[70ch] text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                            {value}
+                          </p>
+                        </div>
+                      )
+                    })}
+                  </div>
                 )}
               </div>
-
-              <FieldGroup className="gap-3">
-                <Field>
-                  <FieldLabel htmlFor="dossier-status">Etapa en Kanban</FieldLabel>
-                  <Select
-                    items={statusSelectItems}
-                    value={statusValue}
-                    onValueChange={(next) => {
-                      if (next) setStatusValue(next as ApplicationStatus)
-                    }}
-                  >
-                    <SelectTrigger id="dossier-status" className="w-56">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent alignItemWithTrigger={false}>
-                      <SelectGroup>
-                        {statusSelectItems.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-
-                <Field>
-                  <FieldLabel htmlFor="dossier-notes">Notas personales</FieldLabel>
-                  <Textarea
-                    id="dossier-notes"
-                    value={notes}
-                    onChange={(event) => setNotes(event.target.value)}
-                    placeholder="Contacto de recruiting, fecha de seguimiento o comentarios del proceso..."
-                    rows={3}
-                  />
-                </Field>
-              </FieldGroup>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="default"
-                  disabled={savingApp}
-                  onClick={() => handleSaveApplication("applied")}
-                >
-                  {savingApp ? (
-                    <Spinner data-icon="inline-start" />
-                  ) : (
-                    <CheckCircle2Icon data-icon="inline-start" />
-                  )}
-                  Confirmar postulación
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={savingApp}
-                  onClick={() => handleSaveApplication(statusValue)}
-                >
-                  Guardar cambios
-                </Button>
-              </div>
-            </section>
-          </>
+            </CollapsibleContent>
+          </Collapsible>
         )}
 
         <Separator />
@@ -608,13 +748,17 @@ export function OfferDossier({
         <section className="flex flex-col gap-2">
           <h3 className="text-sm font-medium text-foreground">Descripción de la oferta</h3>
           <div className="max-w-[72ch] text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {detail.description_raw}
+            {detail.description_raw || "Sin descripción detallada disponible."}
           </div>
         </section>
       </CardContent>
 
       <CardFooter className="justify-between text-xs text-muted-foreground">
-        <span>Ingestada {formatShortDate(job.ingested_at)}</span>
+        <span>
+          {job.published_at
+            ? `Publicada ${formatShortDate(job.published_at)}`
+            : `Ingestada ${formatShortDate(job.ingested_at)}`}
+        </span>
         <span className="font-mono">ID #{job.id}</span>
       </CardFooter>
     </Card>
