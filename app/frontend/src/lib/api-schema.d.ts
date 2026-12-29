@@ -608,6 +608,11 @@ export interface components {
             name: string;
             /** Tags */
             tags?: string[];
+            /**
+             * Url
+             * @default
+             */
+            url: string;
         };
         /** CertificationEntryInput */
         CertificationEntryInput: {
@@ -664,6 +669,12 @@ export interface components {
         };
         /** CvSettings */
         CvSettings: {
+            /**
+             * Default Language
+             * @default es
+             * @enum {string}
+             */
+            default_language: "es" | "en" | "both";
             /** Evidence Tags */
             evidence_tags?: string[];
             /**
@@ -681,6 +692,11 @@ export interface components {
              * @default classic
              */
             theme: string;
+            /**
+             * Underline Links
+             * @default true
+             */
+            underline_links: boolean;
         };
         /** EducationEntry */
         EducationEntry: {
