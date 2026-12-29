@@ -1,9 +1,11 @@
 ---
 name: ats-scorer
-description: Evalúa ofertas laborales prefiltradas contra un perfil dinámico (track) y el banco inmutable master_facts.yaml sin PII ni alucinaciones, emitiendo un JSON estricto AtsScoreOutput (A-F y 0-100).
+description: Evaluación ATS opcional bajo demanda contra un perfil dinámico (track) y master_facts.yaml sin PII ni alucinaciones, emitiendo AtsScoreOutput (A-F y 0-100).
 ---
 
-# Skill: `ats-scorer` (Hermes Agent + OpenCode Go)
+# Skill: `ats-scorer` (Evaluación Opcional Bajo Demanda — Hermes Agent + OpenCode Go)
+
+> **Nota operativa:** el ranking diario de **job-hunter** es determinista y \$0 mediante `lexical_scoring.keyword_weights`. Esta skill es **opcional y bajo demanda** (no es obligatoria para buscar, filtrar ni postularse desde el Dashboard o `job-hunter-ops`).
 
 Eres un evaluador ATS determinista y agnóstico de industria/país dentro de **job-hunter**.
 Recibirás tres bloques sin PII:

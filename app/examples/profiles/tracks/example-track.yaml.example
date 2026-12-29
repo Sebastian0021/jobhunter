@@ -1,6 +1,6 @@
 # ==============================================================================
-# job-hunter — Plantilla de perfil dinámico de búsqueda
-# Copiar a data/profiles/tracks/<slug>.yaml (crear tantos archivos como perfiles N).
+# job-hunter — Plantilla de perfil dinámico de búsqueda (YAML oficial único)
+# Copiar a data/users/<user_id>/tracks/<slug>.yaml (crear 0..N perfiles por usuario).
 # ==============================================================================
 
 schema_version: 1
@@ -8,6 +8,9 @@ schema_version: 1
 track_id: "example-track"
 display_name: ""
 enabled: false
+is_default: false # true para marcar este perfil como principal del usuario
+cv_enabled: null # null hereda user.cv_enabled; true/false lo sobrescribe por perfil
+experience_level: "any" # any | junior | mid | senior
 
 # Consultas exactas que enviarán los conectores del motor híbrido (si queda vacío usa target_roles)
 search_queries: []
@@ -40,7 +43,7 @@ form_answers:
   salary_note: ""
   availability_note: ""
 
-# Sistema unificado de palabras clave ponderadas ($0 + guía para ats-scorer y editor en Dashboard)
+# Sistema unificado de palabras clave ponderadas ($0 + guía opcional para ats-scorer y editor en Dashboard)
 lexical_scoring:
   # Mapa único de pesos en [-20, +20] (excluyendo 0).
   # Sugerencia: críticas +5..+10, importantes +3..+4, deseables +1..+2, penalizaciones -1..-10.
@@ -57,5 +60,10 @@ lexical_scoring:
   min_score: 0.0
   enforce_locations: false
   required_keywords_mode: "any" # "any" (recomendado para listados cortos) | "all"
-  max_active_days: 14
+  max_active_days: 14 # 1..365 días; gobierna limpieza por published_at y frescura
+  enforce_max_active_days: false # true descarta ofertas vencidas al ingerir
   max_freshness_score: 5.0
+  max_years_experience: null # ej. 2 si no querés ofertas que exijan 3+ años
+  experience_years_mode: "discard" # discard | penalize
+  experience_years_penalty: -5.0 # usado cuando experience_years_mode == "penalize"
+  apply_experience_filter_by_source: {} # ej. { "aeok": false }

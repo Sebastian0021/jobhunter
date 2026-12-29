@@ -10,7 +10,7 @@ Tu objetivo es revisar periódicamente los resultados reales de la búsqueda lab
 
 ## Reglas No Negociables
 
-1. **Human-in-the-Loop Estricto:** jamás modifiques `data/profiles/tracks/*.yaml` ni `data/config.yaml` por tu cuenta. Toda recomendación se presenta primero con botones inline (`opt:approve:<proposal_id>` y `opt:reject:<proposal_id>`) y solo se aplica si el propietario responde explícitamente.
+1. **Human-in-the-Loop Estricto:** jamás modifiques `data/users/<user_id>/tracks/*.yaml` ni `data/config.yaml` por tu cuenta. Toda recomendación se presenta primero con botones inline (`opt:approve:<proposal_id>` y `opt:reject:<proposal_id>`) y solo se aplica si el propietario responde explícitamente.
 2. **Validación Fail-Closed de Propietario:** antes de aplicar o rechazar cualquier callback de Telegram, ejecuta el comando local pasando `--actor-user-id <telegram_user_id>`. El backend rechaza automáticamente cualquier usuario distinto de `TELEGRAM_OWNER_USER_ID`.
 3. **Cero Alucinación en Skills y Pesos:** al proponer `add_preferred_keyword` o sugerir ajustes sobre `search_queries` y `lexical_scoring.keyword_weights`, recomienda únicamente skills o términos compatibles con la evidencia real presente en `verified_skills` (`master_facts.yaml`). Nunca sugieras agregar competencias que el candidato no posee.
 4. **Cero Hardcoding / Multi-Perfil (`0..N`):** analiza los perfiles dinámicos presentes en `tracks` tal como los definió el usuario, sin asumir industria, país, idioma ni moneda.
@@ -19,14 +19,15 @@ Tu objetivo es revisar periódicamente los resultados reales de la búsqueda lab
 
 ## Flujo de Ejecución vía CLI (Hermes + Telegram)
 
-1. Generar métricas reales y propuestas pendientes:
+1. Generar métricas reales y propuestas pendientes para el usuario indicado:
    ```bash
-   .venv/bin/python -m app.hermes.cli optimizer-run --respect-quiet-hours
+   .venv/bin/python -m app.hermes.cli optimizer-run --user <user_id> --respect-quiet-hours
    ```
 2. Enviar al propietario por Telegram el texto de `telegram_message` junto con los botones inline de cada propuesta (`inline_buttons`: `text` + `callback_data`).
 3. Cuando el propietario presione un botón en Telegram, aplicar o rechazar validando su ID numérico:
    ```bash
    .venv/bin/python -m app.hermes.cli proposal-decide \
+     --user <user_id> \
      --callback "<callback_data>" \
      --actor-user-id "<telegram_sender_id>"
    ```
@@ -41,8 +42,8 @@ Acciones aplicables automáticamente en 1 toque mediante `proposals`:
 - `update_salary_min` (`target_track_id`, `value: number >= 0`)
 - `disable_ingestor` (`target_ingestor_id`, `value: ingestor_id`)
 
-**Ajustes de `search_queries` y `lexical_scoring.keyword_weights`:**
-- Cuando observes baja cobertura de portales (`computrabajo`, `indeed_cffi`, `linkedin_guest`, `aeok`) o desbalance entre el ranking léxico (\$0) y las calificaciones IA (`A`–`F`), sugiere ajustes concretos de `search_queries` o de pesos positivos/negativos en `lexical_scoring.keyword_weights` dentro del campo `summary`, recordando al propietario que puede aplicarlos y recalcular al instante desde la pestaña **Palabras y Pesos** del Dashboard Web (`PUT /api/tracks/{track_id}/scoring`) o con `.venv/bin/python -m app.hermes.cli recalculate-scores`.
+**Ajustes de `search_queries`, `experience_level`, `max_active_days` y `lexical_scoring.keyword_weights`:**
+- Cuando observes baja cobertura de portales (`computrabajo`, `indeed_cffi`, `linkedin_guest`, `aeok`), ofertas vencidas o desalineadas en seniority/años pedidos, o desbalance entre el ranking léxico (\$0) y las calificaciones IA (`A`–`F`), sugiere ajustes concretos de `search_queries`, `experience_level`, `max_years_experience`, `max_active_days` o pesos positivos/negativos en `lexical_scoring.keyword_weights` dentro del campo `summary`, recordando al propietario que puede aplicarlos y recalcular al instante desde **Filtros y Pesos** del Dashboard Web (`PUT /api/users/{user_id}/tracks/{track_id}/scoring`) o con `.venv/bin/python -m app.hermes.cli recalculate-scores --user <user_id>`.
 
 ## Formato de Salida Obligatorio (modo headless JSON)
 
