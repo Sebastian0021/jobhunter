@@ -131,6 +131,17 @@ export function formatShortDate(iso: string | null | undefined): string {
   }).format(parsed)
 }
 
+export function formatAiScoreLabel(
+  grade: ScoreGrade | null | undefined,
+  numeric: number | null | undefined
+): string | null {
+  const rounded = numeric != null ? Math.round(numeric) : null
+  if (grade && rounded != null) return `IA ${grade} · ${rounded}`
+  if (grade) return `IA ${grade}`
+  if (rounded != null) return `IA ${rounded}`
+  return null
+}
+
 export function gradeBadgeVariant(
   grade: ScoreGrade | null | undefined
 ): "default" | "secondary" | "outline" | "destructive" {
