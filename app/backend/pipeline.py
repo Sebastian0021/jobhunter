@@ -762,6 +762,7 @@ def _persist_ingestor_batch(
     offers: list[JobOffer],
     active_tracks: list[TrackProfile],
     error_message: str | None,
+    warning_message: str | None = None,
     user_id: str = DEFAULT_USER_ID,
     now_utc: datetime | None = None,
 ) -> IngestorRunSummary:
@@ -876,10 +877,20 @@ def _persist_ingestor_batch(
         conn.execute(
             """
             INSERT INTO scraper_runs
-                (user_id, ingestor_id, status, started_at, finished_at, items_fetched, items_new)
-            VALUES (?, ?, ?, ?, ?, ?, ?);
+                (user_id, ingestor_id, status, started_at, finished_at, items_fetched,
+                 items_new, error_message)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
             """,
-            (user_id, ingestor_id, status.value, started_at, finished_at, len(offers), items_new),
+            (
+                user_id,
+                ingestor_id,
+                status.value,
+                started_at,
+                finished_at,
+                len(offers),
+                items_new,
+                warning_message,
+            ),
         )
 
     return IngestorRunSummary(
@@ -888,6 +899,7 @@ def _persist_ingestor_batch(
         items_fetched=len(offers),
         items_new=items_new,
         prefilter_passed=prefilter_passed,
+        error_message=warning_message,
         skipped_rejected=skipped_rejected,
     )
 
@@ -899,6 +911,7 @@ def _evaluate_dry_run_batch(
     seen_hashes: set[str],
     active_tracks: list[TrackProfile],
     error_message: str | None,
+    warning_message: str | None = None,
     now_utc: datetime | None = None,
 ) -> IngestorRunSummary:
     if error_message is not None:
@@ -931,6 +944,7 @@ def _evaluate_dry_run_batch(
         items_fetched=len(offers),
         items_new=items_new,
         prefilter_passed=prefilter_passed,
+        error_message=warning_message,
     )
 
 
@@ -1068,6 +1082,16 @@ def run_ingestion_pipeline(
                 error_message = f"{type(exc).__name__}: {exc}"
             finished_at = _utc_iso_now()
 
+            raw_warning = getattr(ingestor, "last_run_warning", None)
+            warning_message = (
+                raw_warning.strip()
+                if isinstance(raw_warning, str) and raw_warning.strip()
+                else None
+            )
+            if error_message is None and warning_message and not offers:
+                error_message = warning_message
+                warning_message = None
+
             if dry_run or conn is None:
                 summary = _evaluate_dry_run_batch(
                     ingestor_id=ingestor.ingestor_id,
@@ -1075,6 +1099,7 @@ def run_ingestion_pipeline(
                     seen_hashes=dry_seen_hashes,
                     active_tracks=active_tracks,
                     error_message=error_message,
+                    warning_message=warning_message,
                     now_utc=ref_now,
                 )
             else:
@@ -1086,22 +1111,37 @@ def run_ingestion_pipeline(
                     offers=offers,
                     active_tracks=active_tracks,
                     error_message=error_message,
+                    warning_message=warning_message,
                     user_id=user_id,
                     now_utc=ref_now,
                 )
             runs.append(summary)
+
+            if summary.status == ScraperRunStatus.ERROR.value:
+                done_message = f"{ingestor.ingestor_id}: error ({summary.error_message})"
+                done_error: str | None = summary.error_message
+                done_warning: str | None = None
+            elif summary.error_message:
+                done_message = (
+                    f"{ingestor.ingestor_id}: {summary.items_fetched} leídas, "
+                    f"{summary.items_new} nuevas, {summary.prefilter_passed} aptas "
+                    f"(aviso: {summary.error_message})"
+                )
+                done_error = None
+                done_warning = summary.error_message
+            else:
+                done_message = (
+                    f"{ingestor.ingestor_id}: {summary.items_fetched} leídas, "
+                    f"{summary.items_new} nuevas, {summary.prefilter_passed} aptas."
+                )
+                done_error = None
+                done_warning = None
+
             _emit_progress(
                 on_event,
                 PipelineProgressEvent(
                     stage="ingestor_done",
-                    message=(
-                        f"{ingestor.ingestor_id}: error ({summary.error_message})"
-                        if summary.error_message
-                        else (
-                            f"{ingestor.ingestor_id}: {summary.items_fetched} leídas, "
-                            f"{summary.items_new} nuevas, {summary.prefilter_passed} aptas."
-                        )
-                    ),
+                    message=done_message,
                     ingestor_id=ingestor.ingestor_id,
                     current=idx,
                     total=total_ingestors,
@@ -1111,7 +1151,8 @@ def run_ingestion_pipeline(
                         "new": summary.items_new,
                         "passed": summary.prefilter_passed,
                         "skipped_rejected": summary.skipped_rejected,
-                        "error": summary.error_message,
+                        "error": done_error,
+                        "warning": done_warning,
                     },
                 ),
             )

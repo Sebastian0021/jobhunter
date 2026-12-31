@@ -80,6 +80,7 @@ class BaseIngestor(ABC):
         self.config = config
         self.env = env
         self._active_tracks: tuple[TrackProfile, ...] = ()
+        self.last_run_warning: str | None = None
 
     @property
     def ingestor_id(self) -> str:
