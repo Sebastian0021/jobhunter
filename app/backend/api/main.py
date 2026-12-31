@@ -40,6 +40,9 @@ from app.backend.api.schemas import (
     TrackScoringUpdateRequest,
     TrackScoringUpdateResponse,
     TracksListResponse,
+    UpdateApplyRequest,
+    UpdateCheckView,
+    UpdateStatusView,
     UsersListResponse,
     UserSummary,
     UserUpdateRequest,
@@ -69,6 +72,14 @@ from app.backend.api.service import (
     update_user_profile,
     upsert_application_for_job,
 )
+from app.backend.api.update_manager import (
+    UpdateBlockedError,
+    UpdateConflictError,
+    UpdateMajorRequiredError,
+    check_for_updates,
+    get_update_status,
+    start_update_job,
+)
 from app.backend.cv_engine.qa_cv_gate import CvHallucinationError
 from app.backend.cv_engine.rendercv_runner import RenderCvExecutionError
 from app.backend.ingestors import IngestorRegistry
@@ -84,6 +95,7 @@ from app.shared.config import (
 from app.shared.contracts import ApplicationStatus, MasterFacts, ScoreGrade, UserContactProfile
 from app.shared.update_verify import get_project_version
 
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _RESERVED_PREFIXES = ("api", "health")
 
@@ -97,11 +109,18 @@ def _http_errors() -> Iterator[None]:
         raise
     except (KeyError, FileNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except UpdateMajorRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except (PiiViolationError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
-    except (LlmPolicyError, IngestAlreadyRunningError) as exc:
+    except (
+        LlmPolicyError,
+        IngestAlreadyRunningError,
+        UpdateConflictError,
+        UpdateBlockedError,
+    ) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (HermesExecutionError, RenderCvExecutionError) as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
@@ -124,10 +143,16 @@ def create_app(
     ingest_manager: IngestJobManager | None = None,
     ingestor_registry: IngestorRegistry | None = None,
     frontend_dist_dir: Path | None = None,
+    repo_root: Path | None = None,
 ) -> FastAPI:
     """Create a FastAPI instance dynamically loading 0..N users and tracks without PII leakage."""
+    resolved_repo_root = (repo_root or DEFAULT_REPO_ROOT).resolve()
     dist_root = (frontend_dist_dir or DEFAULT_FRONTEND_DIST).resolve()
     runner = ingest_manager or IngestJobManager(registry=ingestor_registry)
+
+    def _installed_version() -> str:
+        pyproject = resolved_repo_root / "pyproject.toml"
+        return get_project_version(pyproject if pyproject.is_file() else None)
 
     def _env() -> EnvSettings:
         return env if env is not None else EnvSettings()
@@ -187,7 +212,7 @@ def create_app(
 
     @fastapi_app.get("/health", response_model=HealthLivenessResponse, tags=["health"])
     def health_liveness() -> HealthLivenessResponse:
-        return HealthLivenessResponse(version=get_project_version())
+        return HealthLivenessResponse(version=_installed_version())
 
     @fastapi_app.get("/health/scrapers", response_model=ScraperHealthResponse, tags=["health"])
     def health_scrapers(
@@ -201,6 +226,45 @@ def create_app(
         if strict and not report.healthy:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return report
+
+    # ------------------------------------------------------------------
+    # System Updates (/api/system/updates/*)
+    # ------------------------------------------------------------------
+
+    @fastapi_app.get(
+        "/api/system/updates/check",
+        response_model=UpdateCheckView,
+        tags=["system"],
+    )
+    def api_check_system_updates() -> UpdateCheckView:
+        with _http_errors():
+            return check_for_updates(resolved_repo_root, _env())
+
+    @fastapi_app.post(
+        "/api/system/updates/apply",
+        response_model=UpdateStatusView,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["system"],
+    )
+    def api_apply_system_update(
+        payload: Annotated[UpdateApplyRequest | None, Body()] = None,
+    ) -> UpdateStatusView:
+        req = payload or UpdateApplyRequest()
+        with _http_errors():
+            return start_update_job(
+                resolved_repo_root,
+                _env(),
+                allow_major=req.allow_major,
+            )
+
+    @fastapi_app.get(
+        "/api/system/updates/status",
+        response_model=UpdateStatusView,
+        tags=["system"],
+    )
+    def api_get_system_update_status() -> UpdateStatusView:
+        with _http_errors():
+            return get_update_status(_env(), current_version=_installed_version())
 
     # ------------------------------------------------------------------
     # Multi-User Operational API (/api/users/...)

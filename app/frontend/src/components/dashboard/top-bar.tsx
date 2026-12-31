@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   ActivityIcon,
+  ArrowUpCircleIcon,
   BriefcaseBusinessIcon,
   MonitorIcon,
   MoonIcon,
@@ -37,6 +38,8 @@ interface TopBarProps {
   refreshing: boolean
   onRefresh: () => void
   onOpenScrapersTab: () => void
+  updateAvailable?: boolean
+  onOpenUpdateDialog?: () => void
   /** Slot para el botón principal "Buscar ofertas" con progreso en vivo (SSE). */
   searchSlot?: React.ReactNode
 }
@@ -56,6 +59,8 @@ export function TopBar({
   refreshing,
   onRefresh,
   onOpenScrapersTab,
+  updateAvailable = false,
+  onOpenUpdateDialog,
   searchSlot,
 }: TopBarProps) {
   const { theme, setTheme } = useTheme()
@@ -185,6 +190,31 @@ export function TopBar({
             <ActivityIcon data-icon="inline-start" />
             <Badge variant={healthVariant}>{healthLabel}</Badge>
           </Button>
+
+          {onOpenUpdateDialog && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onOpenUpdateDialog}
+              title={
+                updateAvailable
+                  ? "Hay una actualización disponible"
+                  : "Buscar actualizaciones"
+              }
+              aria-label={
+                updateAvailable
+                  ? "Buscar actualizaciones (hay una versión disponible)"
+                  : "Buscar actualizaciones"
+              }
+            >
+              <ArrowUpCircleIcon data-icon="inline-start" />
+              <span className="hidden sm:inline">Buscar actualizaciones</span>
+              {updateAvailable && (
+                <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+              )}
+            </Button>
+          )}
 
           <Button
             size="icon-sm"
