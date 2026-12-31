@@ -9,7 +9,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-if [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
+if [[ -n "${JOBHUNTER_PYTHON_BIN:-}" && -x "${JOBHUNTER_PYTHON_BIN}" ]]; then
+  PYTHON_BIN="$JOBHUNTER_PYTHON_BIN"
+elif [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
   PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
 elif command -v python3 >/dev/null 2>&1; then
   PYTHON_BIN="$(command -v python3)"
