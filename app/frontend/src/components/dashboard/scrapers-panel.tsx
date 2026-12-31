@@ -1,3 +1,4 @@
+import { cn } from "cn"
 import { ActivityIcon, AlertTriangleIcon, CheckCircle2Icon, PlayIcon, SearchIcon } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -87,6 +88,9 @@ export function ScrapersPanel({
   const hasVisibleErrors = visibleIngestors.some(
     (item) => item.enabled && item.last_status === "error"
   )
+  const hasPartialWarnings = visibleIngestors.some(
+    (item) => item.enabled && item.last_status !== "error" && Boolean(item.error_message)
+  )
   const hasEnabledIngestors = visibleIngestors.some((item) => item.enabled)
 
   return (
@@ -103,6 +107,17 @@ export function ScrapersPanel({
         </Alert>
       )}
 
+      {hasPartialWarnings && (
+        <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+          <AlertTriangleIcon className="text-amber-600 dark:text-amber-400" />
+          <AlertTitle>Algunos conectores tuvieron avisos parciales</AlertTitle>
+          <AlertDescription className="text-amber-900/90 dark:text-amber-200/90">
+            Se obtuvieron ofertas, pero uno o más portales limitaron parte de las consultas.
+            Revisá la columna de diagnóstico para ver el detalle.
+          </AlertDescription>
+        </Alert>
+      )}
+
       <Card>
         <CardHeader className="border-b">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -114,22 +129,25 @@ export function ScrapersPanel({
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge
-                variant={
-                  hasVisibleErrors
-                    ? "destructive"
-                    : health.status === "ok"
-                      ? "secondary"
-                      : "outline"
-                }
-              >
-                {!hasVisibleErrors ? (
-                  <CheckCircle2Icon data-icon="inline-start" />
-                ) : (
+              {hasVisibleErrors ? (
+                <Badge variant="destructive">
                   <AlertTriangleIcon data-icon="inline-start" />
-                )}
-                Estado: {hasVisibleErrors ? "degraded" : health.status}
-              </Badge>
+                  Estado: degraded
+                </Badge>
+              ) : hasPartialWarnings ? (
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                >
+                  <AlertTriangleIcon data-icon="inline-start" />
+                  Estado: con avisos
+                </Badge>
+              ) : (
+                <Badge variant={health.status === "ok" ? "secondary" : "outline"}>
+                  <CheckCircle2Icon data-icon="inline-start" />
+                  Estado: {health.status}
+                </Badge>
+              )}
 
               {hasEnabledIngestors && (
                 <Button
@@ -181,13 +199,21 @@ export function ScrapersPanel({
               </TableHeader>
               <TableBody>
                 {visibleIngestors.map((item) => {
-                  const statusVariant =
-                    item.last_status === "error"
-                      ? "destructive"
-                      : item.last_status === "success"
-                        ? "secondary"
-                        : "outline"
+                  const isErrorStatus = item.last_status === "error"
+                  const hasWarningMessage = !isErrorStatus && Boolean(item.error_message)
+                  const isSuccessWithWarning =
+                    item.last_status === "success" && Boolean(item.error_message)
+                  const statusVariant = isErrorStatus
+                    ? "destructive"
+                    : item.last_status === "success"
+                      ? "secondary"
+                      : "outline"
                   const isThisRunning = isRunning && runningIngestorId === item.ingestor_id
+                  const diagnosticText = item.error_message
+                    ? item.consecutive_errors > 0
+                      ? `${item.error_message} (${item.consecutive_errors}x)`
+                      : item.error_message
+                    : `${item.total_runs} ejecuciones`
                   return (
                     <TableRow key={item.ingestor_id}>
                       <TableCell className="font-mono text-xs font-medium">
@@ -200,13 +226,23 @@ export function ScrapersPanel({
                       </TableCell>
                       <TableCell className="text-muted-foreground">{item.ingestor_type}</TableCell>
                       <TableCell>
-                        <Badge variant={statusVariant}>
-                          {isThisRunning
-                            ? "Buscando…"
-                            : item.last_status
+                        {isThisRunning ? (
+                          <Badge variant="outline">Buscando…</Badge>
+                        ) : isSuccessWithWarning ? (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                          >
+                            <AlertTriangleIcon data-icon="inline-start" />
+                            Con avisos
+                          </Badge>
+                        ) : (
+                          <Badge variant={statusVariant}>
+                            {item.last_status
                               ? (RUN_STATUS_LABELS[item.last_status] ?? item.last_status)
                               : "Sin ejecuciones"}
-                        </Badge>
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
                         {formatShortDate(item.last_finished_at ?? item.last_started_at)}
@@ -214,10 +250,18 @@ export function ScrapersPanel({
                       <TableCell className="text-right font-mono text-xs">
                         {item.items_fetched} / {item.items_new}
                       </TableCell>
-                      <TableCell className="max-w-xs truncate text-xs text-muted-foreground">
-                        {item.error_message
-                          ? `${item.error_message} (${item.consecutive_errors}x)`
-                          : `${item.total_runs} ejecuciones`}
+                      <TableCell
+                        title={item.error_message ?? undefined}
+                        className={cn(
+                          "max-w-xs truncate text-xs",
+                          hasWarningMessage
+                            ? "text-amber-700 dark:text-amber-400"
+                            : isErrorStatus && item.error_message
+                              ? "text-destructive"
+                              : "text-muted-foreground"
+                        )}
+                      >
+                        {diagnosticText}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button

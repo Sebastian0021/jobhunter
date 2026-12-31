@@ -1,5 +1,5 @@
 import * as React from "react"
-import { PlusIcon, XIcon } from "lucide-react"
+import { AlertTriangleIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -26,14 +26,19 @@ export function ChipListEditor({
   onChange,
 }: ChipListEditorProps) {
   const [draft, setDraft] = React.useState("")
+  const [duplicateNotice, setDuplicateNotice] = React.useState<string | null>(null)
 
   const handleAdd = () => {
     const trimmed = draft.trim()
     if (!trimmed) return
-    if (values.some((item) => item.toLowerCase() === trimmed.toLowerCase())) {
-      setDraft("")
+    const existing = values.find((item) => item.toLowerCase() === trimmed.toLowerCase())
+    if (existing) {
+      setDuplicateNotice(
+        `Ya está agregada como «${existing}» (no distingue mayúsculas ni minúsculas).`
+      )
       return
     }
+    setDuplicateNotice(null)
     onChange([...values, trimmed])
     setDraft("")
   }
@@ -46,7 +51,10 @@ export function ChipListEditor({
         <Input
           id={id}
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setDraft(event.target.value)
+            if (duplicateNotice) setDuplicateNotice(null)
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.preventDefault()
@@ -60,6 +68,16 @@ export function ChipListEditor({
           Agregar
         </Button>
       </div>
+      {duplicateNotice && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400"
+        >
+          <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{duplicateNotice}</span>
+        </p>
+      )}
       {values.length > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-1">
           {values.map((item) => (
@@ -68,7 +86,10 @@ export function ChipListEditor({
               <button
                 type="button"
                 aria-label={`Quitar ${item}`}
-                onClick={() => onChange(values.filter((v) => v !== item))}
+                onClick={() => {
+                  setDuplicateNotice(null)
+                  onChange(values.filter((v) => v !== item))
+                }}
                 className="inline-flex cursor-pointer items-center justify-center rounded-full opacity-75 transition-opacity hover:opacity-100"
               >
                 <XIcon />
