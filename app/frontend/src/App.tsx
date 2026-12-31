@@ -37,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Toaster, toast } from "@/components/ui/toast"
 import {
+  ApiError,
   type JobDetailResponse,
   type JobListItem,
   type KanbanApplicationItem,
@@ -111,11 +112,13 @@ export function App() {
   const [refreshTick, setRefreshTick] = React.useState(0)
   const [usersTick, setUsersTick] = React.useState(0)
   const [ingestDialogOpen, setIngestDialogOpen] = React.useState(false)
+  const allowSelectionFallbackRef = React.useRef(false)
 
   const activeUser = React.useMemo(
     () => users.find((u) => u.user_id === selectedUserId) ?? null,
     [users, selectedUserId]
   )
+  const activeUserId = activeUser?.user_id ?? null
 
   const activeTrack = React.useMemo(
     () => tracks.find((t) => t.track_id === selectedTrackId) ?? null,
@@ -143,8 +146,8 @@ export function App() {
   )
 
   const activeDetailKey =
-    activeUser && selectedJobId != null
-      ? `${activeUser.user_id}:${selectedJobId}:${selectedTrackId ?? "all"}`
+    activeUserId && selectedJobId != null
+      ? `${activeUserId}:${selectedJobId}:${selectedTrackId ?? "all"}`
       : null
 
   React.useEffect(() => {
@@ -175,9 +178,9 @@ export function App() {
   }, [usersTick])
 
   React.useEffect(() => {
-    if (!activeUser || showUserPicker) return
+    if (!activeUserId || showUserPicker) return
     let cancelled = false
-    Promise.all([fetchUserTracks(activeUser.user_id), fetchScraperHealth()])
+    Promise.all([fetchUserTracks(activeUserId), fetchScraperHealth()])
       .then(([trackList, scraperHealth]) => {
         if (cancelled) return
         setTracks(trackList)
@@ -201,10 +204,10 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [activeUser, refreshTick, showUserPicker])
+  }, [activeUserId, refreshTick, showUserPicker])
 
   React.useEffect(() => {
-    if (!activeUser || showUserPicker || bootLoading) return
+    if (!activeUserId || showUserPicker || bootLoading) return
     let cancelled = false
 
     const parsedMaxAge = maxAgeDays !== "all" ? Number.parseInt(maxAgeDays, 10) : undefined
@@ -214,7 +217,7 @@ export function App() {
         : undefined
 
     Promise.all([
-      fetchUserJobs(activeUser.user_id, {
+      fetchUserJobs(activeUserId, {
         track_id: selectedTrackId ?? undefined,
         prefilter_only: selectedTrackId ? prefilterOnly : undefined,
         source_id: sourceFilter !== "all" ? sourceFilter : undefined,
@@ -223,7 +226,7 @@ export function App() {
         search: search.trim() || undefined,
         limit: 100,
       }),
-      fetchUserApplications(activeUser.user_id, selectedTrackId ?? undefined),
+      fetchUserApplications(activeUserId, selectedTrackId ?? undefined),
     ])
       .then(([jobsRes, appsRes]) => {
         if (cancelled) return
@@ -232,10 +235,19 @@ export function App() {
         setApplications(appsRes.items)
         setLoadError(null)
         setSelectedJobId((current) => {
-          if (current && jobsRes.items.some((item) => item.job.id === current)) {
+          if (current == null) {
+            allowSelectionFallbackRef.current = false
+            return jobsRes.items[0]?.job.id ?? null
+          }
+          if (jobsRes.items.some((item) => item.job.id === current)) {
+            allowSelectionFallbackRef.current = false
             return current
           }
-          return jobsRes.items[0]?.job.id ?? null
+          if (allowSelectionFallbackRef.current) {
+            allowSelectionFallbackRef.current = false
+            return jobsRes.items[0]?.job.id ?? null
+          }
+          return current
         })
       })
       .catch((err: unknown) => {
@@ -249,7 +261,7 @@ export function App() {
       cancelled = true
     }
   }, [
-    activeUser,
+    activeUserId,
     bootLoading,
     maxAgeDays,
     minLexicalScore,
@@ -262,15 +274,21 @@ export function App() {
   ])
 
   React.useEffect(() => {
-    if (!activeUser || selectedJobId == null || activeDetailKey == null) return
+    if (!activeUserId || selectedJobId == null || activeDetailKey == null) return
     let cancelled = false
-    fetchUserJobDetail(activeUser.user_id, selectedJobId, selectedTrackId ?? undefined)
+    fetchUserJobDetail(activeUserId, selectedJobId, selectedTrackId ?? undefined)
       .then((detail) => {
         if (!cancelled) setDetailState({ key: activeDetailKey, data: detail })
       })
       .catch((err: unknown) => {
         if (cancelled) return
         setDetailState({ key: activeDetailKey, data: null })
+        if (err instanceof ApiError && err.status === 404) {
+          allowSelectionFallbackRef.current = true
+          setSelectedJobId(null)
+          setRefreshTick((tick) => tick + 1)
+          return
+        }
         toast.add({
           title: "No se pudo cargar el detalle",
           description: err instanceof Error ? err.message : undefined,
@@ -280,9 +298,10 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [activeDetailKey, activeUser, refreshTick, selectedJobId, selectedTrackId])
+  }, [activeDetailKey, activeUserId, refreshTick, selectedJobId, selectedTrackId])
 
   const handleSelectUser = (userId: string) => {
+    allowSelectionFallbackRef.current = true
     writeStoredUserId(userId)
     setSelectedUserId(userId)
     setShowUserPicker(false)
@@ -296,11 +315,25 @@ export function App() {
     setSearch("")
   }
 
+  const handleSelectTrack = React.useCallback((trackId: string | null) => {
+    allowSelectionFallbackRef.current = true
+    setSelectedTrackId(trackId)
+  }, [])
+
   const triggerRefresh = React.useCallback(async () => {
     setJobsLoading(true)
     setRefreshTick((tick) => tick + 1)
     setUsersTick((tick) => tick + 1)
   }, [])
+
+  const handleJobRejected = React.useCallback(
+    (rejectedJobId: number) => {
+      allowSelectionFallbackRef.current = true
+      setSelectedJobId((current) => (current === rejectedJobId ? null : current))
+      void triggerRefresh()
+    },
+    [triggerRefresh]
+  )
 
   const ingest = useLiveIngest({
     userId: !showUserPicker && activeUser ? activeUser.user_id : null,
@@ -384,7 +417,7 @@ export function App() {
           }}
           tracks={tracks}
           selectedTrackId={selectedTrackId}
-          onSelectTrack={setSelectedTrackId}
+          onSelectTrack={handleSelectTrack}
           health={health}
           refreshing={bootLoading || jobsLoading}
           onRefresh={() => void triggerRefresh()}
@@ -518,7 +551,7 @@ export function App() {
                   tracks={tracks}
                   items={jobs}
                   total={jobsTotal}
-                  loading={bootLoading || jobsLoading}
+                  loading={bootLoading || (jobsLoading && jobs.length === 0)}
                   activeTrack={activeTrack}
                   availableSources={availableSources}
                   search={search}
@@ -537,6 +570,7 @@ export function App() {
                   detailLoading={detailLoading}
                   onMutated={triggerRefresh}
                   onDetailUpdated={handleDetailUpdated}
+                  onJobRejected={handleJobRejected}
                   onManualOfferCreated={handleManualOfferCreated}
                 />
               )}

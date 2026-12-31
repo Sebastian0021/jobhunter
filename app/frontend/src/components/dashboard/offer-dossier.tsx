@@ -74,8 +74,10 @@ import {
   formatSalaryRange,
   formatShortDate,
   formatSignedWeight,
+  getVariantQaWarnings,
   gradeBadgeVariant,
   resolveCvPdfLinks,
+  resolveCvQaWarningGroups,
   statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
@@ -87,10 +89,9 @@ interface OfferDossierProps {
   detail: JobDetailResponse | null
   loading: boolean
   activeTrack: TrackSummary | null
-  qaWarnings?: QaViolationView[]
-  onQaWarningsChange?: (warnings: QaViolationView[]) => void
   onMutated: () => Promise<void>
   onDetailUpdated?: (detail: JobDetailResponse) => void
+  onJobRejected?: (jobId: number) => void
 }
 
 const CV_LANGUAGE_OPTIONS: CvLanguageOption[] = ["es", "en", "both"]
@@ -101,10 +102,9 @@ export function OfferDossier({
   detail,
   loading,
   activeTrack,
-  qaWarnings = [],
-  onQaWarningsChange,
   onMutated,
   onDetailUpdated,
+  onJobRejected,
 }: OfferDossierProps) {
   const trackId =
     activeTrack?.track_id ??
@@ -125,6 +125,17 @@ export function OfferDossier({
   const cvEnabled = activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled
   const defaultCvLanguage: CvLanguageOption = activeTrack?.cv_settings?.default_language ?? "es"
 
+  const fallbackPdfUrl =
+    detail && cvEnabled && currentApp?.has_cv_pdf && trackId
+      ? (currentApp.cv_download_url ?? getUserCvPdfUrl(userId, detail.job.id, trackId))
+      : null
+  const cvPdfLinks = cvEnabled ? resolveCvPdfLinks(currentApp, fallbackPdfUrl) : []
+  const hasAnyCvPdf = cvPdfLinks.length > 0
+  const persistedWarningGroups = React.useMemo(
+    () => resolveCvQaWarningGroups(currentApp?.cv_qa_warnings),
+    [currentApp?.cv_qa_warnings]
+  )
+
   const [scoring, setScoring] = React.useState(false)
   const [preparing, setPreparing] = React.useState(false)
   const [enriching, setEnriching] = React.useState(false)
@@ -133,11 +144,7 @@ export function OfferDossier({
   const [confirmReject, setConfirmReject] = React.useState(false)
   const [cvLanguage, setCvLanguage] = React.useState<CvLanguageOption>(defaultCvLanguage)
   const [advancedOpen, setAdvancedOpen] = React.useState(() =>
-    Boolean(
-      currentApp?.has_cv_pdf ||
-        Object.keys(currentApp?.cv_variants ?? {}).length > 0 ||
-        qaWarnings.length > 0
-    )
+    Boolean(hasAnyCvPdf || persistedWarningGroups.length > 0)
   )
   const [notes, setNotes] = React.useState(() => currentApp?.notes ?? "")
   const [statusValue, setStatusValue] = React.useState<ApplicationStatus>(
@@ -150,6 +157,20 @@ export function OfferDossier({
   React.useEffect(() => {
     setCvLanguage(defaultCvLanguage)
   }, [defaultCvLanguage])
+
+  React.useEffect(() => {
+    setNotes(currentApp?.notes ?? "")
+    setStatusValue(currentApp?.status ?? "shortlisted")
+    if (hasAnyCvPdf || persistedWarningGroups.length > 0) {
+      setAdvancedOpen(true)
+    }
+  }, [
+    currentApp?.updated_at,
+    currentApp?.status,
+    currentApp?.notes,
+    hasAnyCvPdf,
+    persistedWarningGroups.length,
+  ])
 
   if (loading) {
     return (
@@ -190,12 +211,6 @@ export function OfferDossier({
 
   const { job } = detail
   const salaryLabel = formatSalaryRange(job.salary_min, job.salary_max, job.currency)
-  const fallbackPdfUrl =
-    cvEnabled && currentApp?.has_cv_pdf && trackId
-      ? (currentApp.cv_download_url ?? getUserCvPdfUrl(userId, job.id, trackId))
-      : null
-  const cvPdfLinks = cvEnabled ? resolveCvPdfLinks(currentApp, fallbackPdfUrl) : []
-  const hasAnyCvPdf = cvPdfLinks.length > 0
 
   const statusSelectItems = ALL_APPLICATION_STATUSES.map((st) => ({
     label: APPLICATION_STATUS_LABELS[st],
@@ -230,7 +245,11 @@ export function OfferDossier({
         type: "success",
       })
       setConfirmReject(false)
-      await onMutated()
+      if (onJobRejected) {
+        onJobRejected(job.id)
+      } else {
+        await onMutated()
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "No se pudo rechazar la oferta."
       setActionError(msg)
@@ -306,12 +325,21 @@ export function OfferDossier({
     if (!trackId) return
     setPreparing(true)
     setQaViolations([])
-    onQaWarningsChange?.([])
     setActionError(null)
     try {
       const result = await prepareUserJobCv(userId, job.id, trackId, cvLanguage)
       const warnings = result.qa_warnings ?? []
-      onQaWarningsChange?.(warnings)
+      const nextApplications = detail.applications.some(
+        (app) => app.track_id === result.application.track_id
+      )
+        ? detail.applications.map((app) =>
+            app.track_id === result.application.track_id ? result.application : app
+          )
+        : [...detail.applications, result.application]
+      onDetailUpdated?.({
+        ...detail,
+        applications: nextApplications,
+      })
       setEvidenceCount(result.evidence_ids_used.length)
       const pageSummary = Object.entries(result.page_counts ?? {})
         .map(([lang, pages]) => `${lang.toUpperCase()} (${pages} pág.)`)
@@ -770,18 +798,37 @@ export function OfferDossier({
                     {currentMatch?.scored_at ? "Recalificar con IA" : "Evaluar con IA"}
                   </Button>
 
-                  {cvPdfLinks.map((variant) => (
-                    <Button
-                      key={variant.lang}
-                      size="sm"
-                      variant="outline"
-                      render={<a href={variant.url} target="_blank" rel="noreferrer" />}
-                      nativeButton={false}
-                    >
-                      <FileDownIcon data-icon="inline-start" />
-                      {variant.label ? `Descargar PDF (${variant.label})` : "Descargar PDF"}
-                    </Button>
-                  ))}
+                  {cvPdfLinks.map((variant) => {
+                    const variantWarnings = getVariantQaWarnings(
+                      currentApp?.cv_qa_warnings,
+                      variant.lang
+                    )
+                    const hasVariantWarnings = variantWarnings.length > 0
+                    return (
+                      <Button
+                        key={variant.lang}
+                        size="sm"
+                        variant="outline"
+                        title={
+                          hasVariantWarnings
+                            ? "Este PDF tiene observaciones para revisar antes de enviar"
+                            : undefined
+                        }
+                        render={<a href={variant.url} target="_blank" rel="noreferrer" />}
+                        nativeButton={false}
+                      >
+                        <FileDownIcon data-icon="inline-start" />
+                        {variant.label ? `Descargar PDF (${variant.label})` : "Descargar PDF"}
+                        {hasVariantWarnings && (
+                          <AlertTriangleIcon
+                            data-icon="inline-end"
+                            className="text-amber-600 dark:text-amber-400"
+                            aria-label="Con observaciones para revisar"
+                          />
+                        )}
+                      </Button>
+                    )
+                  })}
                 </div>
 
                 {preparing && (
@@ -803,31 +850,49 @@ export function OfferDossier({
                   </div>
                 )}
 
-                {qaWarnings.length > 0 && (
+                {persistedWarningGroups.length > 0 && (
                   <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400">
                     <AlertTriangleIcon />
-                    <AlertTitle>PDF generado — revisar antes de enviar</AlertTitle>
+                    <AlertTitle>Revisar antes de enviar — observaciones detectadas</AlertTitle>
                     <AlertDescription className="text-amber-950/90 dark:text-amber-100/90">
-                      <div className="flex flex-col gap-1.5 pt-1">
-                        <p>
-                          El CV se compiló correctamente, pero detectamos{" "}
-                          {qaWarnings.length === 1
-                            ? "una observación"
-                            : `${qaWarnings.length} observaciones`}{" "}
-                          para verificar antes de postularte:
-                        </p>
-                        <ul className="flex list-disc flex-col gap-1 pl-4">
-                          {qaWarnings.map((violation, index) => (
-                            <li key={`${violation.code}-${index}`} className="text-xs leading-relaxed">
-                              <span>{violation.message}</span>
-                              {violation.field_path && (
-                                <span className="ml-1.5 font-mono text-[11px] opacity-75">
-                                  ({violation.field_path})
+                      <div className="flex flex-col gap-3 pt-1">
+                        {persistedWarningGroups.map((group) => {
+                          const groupTitle =
+                            group.lang.toLowerCase() === "default"
+                              ? "PDF"
+                              : `PDF (${group.label})`
+                          const count = group.warnings.length
+                          return (
+                            <div key={group.lang} className="flex flex-col gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge
+                                  variant="outline"
+                                  className="border-amber-500/40 bg-amber-500/15 font-mono text-amber-900 dark:text-amber-200"
+                                >
+                                  {groupTitle}
+                                </Badge>
+                                <span className="text-xs opacity-80">
+                                  {count} {count === 1 ? "observación" : "observaciones"}
                                 </span>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
+                              </div>
+                              <ul className="flex list-disc flex-col gap-1 pl-4">
+                                {group.warnings.map((violation, index) => (
+                                  <li
+                                    key={`${group.lang}-${violation.code}-${index}`}
+                                    className="text-xs leading-relaxed"
+                                  >
+                                    <span>{violation.message}</span>
+                                    {violation.field_path && (
+                                      <span className="ml-1.5 font-mono text-[11px] opacity-75">
+                                        ({violation.field_path})
+                                      </span>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )
+                        })}
                       </div>
                     </AlertDescription>
                   </Alert>

@@ -137,9 +137,13 @@ def test_migration_003_preserves_existing_phase6_rows_under_default_user(tmp_pat
                 """
             )
 
-        # Now apply real migrations (including 003_users.sql and 004_cv_variants.sql).
+        # Now apply real migrations (including 003, 004, and 005).
         newly_applied = apply_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
-        assert newly_applied == ["003_users.sql", "004_cv_variants.sql"]
+        assert newly_applied == [
+            "003_users.sql",
+            "004_cv_variants.sql",
+            "005_cv_qa_warnings.sql",
+        ]
 
         # Verify FK integrity and pragma restoration.
         assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1

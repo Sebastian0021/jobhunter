@@ -628,6 +628,10 @@ export interface components {
             applied_at: string | null;
             /** Cv Download Url */
             cv_download_url: string | null;
+            /** Cv Qa Warnings */
+            cv_qa_warnings: {
+                [key: string]: components["schemas"]["QaViolationView"][];
+            };
             /** Cv Variants */
             cv_variants: {
                 [key: string]: string;

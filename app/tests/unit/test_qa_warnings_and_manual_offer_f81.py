@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from app.backend.api.main import create_app
@@ -14,6 +15,8 @@ from app.backend.cv_engine.qa_cv_gate import (
     validate_tailored_cv,
 )
 from app.backend.cv_engine.rendercv_runner import (
+    _GENTLE_COMPACT_PRESET,
+    build_rendercv_yaml_dict,
     prepare_tailored_cv_for_job,
     render_validated_cv_pdf,
 )
@@ -735,3 +738,177 @@ def test_api_prepare_cv_returns_422_and_writes_no_pdf_on_hard_blocks(
     cvs_dir = env.jobhunter_data_dir / "cvs"
     generated_pdfs = list(cvs_dir.rglob("*.pdf")) if cvs_dir.exists() else []
     assert generated_pdfs == []
+
+
+def test_build_rendercv_yaml_dict_sets_international_phone_format_across_compact_levels() -> None:
+    track = _make_track()
+    draft = _make_base_draft(track)
+
+    yaml_c0 = build_rendercv_yaml_dict(draft, track, compact_level=0)
+    assert yaml_c0["design"]["header"]["connections"]["phone_number_format"] == "international"
+
+    yaml_c1 = build_rendercv_yaml_dict(draft, track, compact_level=1)
+    assert yaml_c1["design"]["header"]["connections"]["phone_number_format"] == "international"
+    for preset_key, preset_val in _GENTLE_COMPACT_PRESET["header"].items():
+        assert yaml_c1["design"]["header"][preset_key] == preset_val
+
+
+def test_render_validated_cv_pdf_compiles_with_international_phone_number(
+    tmp_path: Path,
+) -> None:
+    from rendercv.schema.models.design.built_in_design import available_themes
+    from rendercv.schema.models.rendercv_model import RenderCVModel
+
+    track = _make_track()
+    facts = _make_facts()
+    draft = _make_base_draft(track)
+    pii = PiiSettings(
+        _env_file=None,
+        candidate_full_name="Alex Candidate",
+        candidate_phone="+54 9 11 1234-5678",
+    )
+
+    # Every built-in theme must accept phone_number_format: "international"
+    for theme_name in available_themes:
+        themed_track = track.model_copy(
+            update={"cv_settings": track.cv_settings.model_copy(update={"theme": theme_name})}
+        )
+        yaml_dict = build_rendercv_yaml_dict(draft, themed_track, compact_level=1)
+        assert (
+            yaml_dict["design"]["header"]["connections"]["phone_number_format"] == "international"
+        )
+        yaml_dict["cv"]["phone"] = "+54 9 11 1234-5678"
+        validated = RenderCVModel.model_validate(yaml_dict)
+        assert validated.design.header.connections.phone_number_format == "international"
+
+    pdf_path = tmp_path / "intl_phone.pdf"
+    audit_path = tmp_path / "intl_phone_audit.yaml"
+    artifact = render_validated_cv_pdf(
+        draft,
+        master_facts=facts,
+        track=track,
+        output_pdf_path=pdf_path,
+        pii=pii,
+        yaml_audit_path=audit_path,
+    )
+    assert artifact.pdf_path == pdf_path
+    assert pdf_path.is_file()
+    assert pdf_path.read_bytes()[:5] == b"%PDF-"
+    audit_loaded = yaml.safe_load(audit_path.read_text(encoding="utf-8"))
+    assert audit_loaded["design"]["header"]["connections"]["phone_number_format"] == "international"
+
+
+def test_api_persists_per_variant_qa_warnings_across_prepare_get_and_clean_regeneration(
+    tmp_path: Path,
+) -> None:
+    env, user_id, track = _build_f81_api_workspace(tmp_path)
+
+    draft_es_warn = _make_base_draft(track)
+    draft_es_warn.experience[0].highlights[0].text = "Optimizó consultas en 99%."
+    draft_clean = _make_base_draft(track)
+
+    current_draft: dict[str, TailoredCvDraft] = {"es": draft_es_warn, "en": draft_clean}
+
+    class VariantDraftHermesClient(HermesClient):
+        def tailor_cv(
+            self,
+            offer: JobOffer,
+            track_arg: TrackProfile,
+            master_facts: MasterFacts,
+            **kwargs: object,
+        ) -> TailoredCvDraft:
+            _ = (offer, track_arg, master_facts)
+            lang = str(kwargs.get("target_language") or "es")
+            return current_draft[lang]
+
+    pii = PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Alex Candidate")
+    client = TestClient(
+        create_app(
+            env,
+            pii=pii,
+            client_factory=lambda b: VariantDraftHermesClient(config=b.config.hermes),
+        )
+    )
+
+    create_res = client.post(
+        f"/api/users/{user_id}/jobs/manual",
+        json={
+            "title": "Backend Python",
+            "company": "Acme Cloud",
+            "url": "https://example.org/jobs/persist-qa-warnings-1",
+            "description": "Python FastAPI backend.",
+            "track_id": track.track_id,
+        },
+    )
+    assert create_res.status_code == 201
+    job_id = create_res.json()["job"]["id"]
+
+    # 1. Prepare ES with fabricated 99% metric -> persisted under cv_qa_warnings["es"]
+    prep_es = client.post(
+        f"/api/users/{user_id}/jobs/{job_id}/prepare-cv",
+        json={"track_id": track.track_id, "language": "es"},
+    )
+    assert prep_es.status_code == 200, prep_es.text
+    prep_es_body = prep_es.json()
+    assert "es" in prep_es_body["application"]["cv_qa_warnings"]
+    assert any(
+        w["code"] == "HALLUCINATED_METRIC"
+        for w in prep_es_body["application"]["cv_qa_warnings"]["es"]
+    )
+
+    # Verify persistence on GET detail and GET list
+    detail_res = client.get(
+        f"/api/users/{user_id}/jobs/{job_id}",
+        params={"track_id": track.track_id},
+    )
+    assert detail_res.status_code == 200
+    detail_app = detail_res.json()["applications"][0]
+    assert "es" in detail_app["cv_qa_warnings"]
+    assert any(w["code"] == "HALLUCINATED_METRIC" for w in detail_app["cv_qa_warnings"]["es"])
+
+    list_res = client.get(
+        f"/api/users/{user_id}/jobs",
+        params={"track_id": track.track_id},
+    )
+    assert list_res.status_code == 200
+    listed_item = next(item for item in list_res.json()["items"] if item["job"]["id"] == job_id)
+    assert "es" in listed_item["application"]["cv_qa_warnings"]
+    assert any(
+        w["code"] == "HALLUCINATED_METRIC"
+        for w in listed_item["application"]["cv_qa_warnings"]["es"]
+    )
+
+    # 2. Prepare EN with clean draft -> preserves "es" warning, no "en" key
+    prep_en = client.post(
+        f"/api/users/{user_id}/jobs/{job_id}/prepare-cv",
+        json={"track_id": track.track_id, "language": "en"},
+    )
+    assert prep_en.status_code == 200, prep_en.text
+    en_app = prep_en.json()["application"]
+    assert "es" in en_app["cv_qa_warnings"]
+    assert "en" not in en_app["cv_qa_warnings"]
+
+    detail_after_en = client.get(
+        f"/api/users/{user_id}/jobs/{job_id}",
+        params={"track_id": track.track_id},
+    )
+    assert detail_after_en.status_code == 200
+    detail_after_en_app = detail_after_en.json()["applications"][0]
+    assert "es" in detail_after_en_app["cv_qa_warnings"]
+    assert "en" not in detail_after_en_app["cv_qa_warnings"]
+
+    # 3. Regenerate ES with clean draft -> clears "es" key automatically
+    current_draft["es"] = draft_clean
+    prep_es_clean = client.post(
+        f"/api/users/{user_id}/jobs/{job_id}/prepare-cv",
+        json={"track_id": track.track_id, "language": "es"},
+    )
+    assert prep_es_clean.status_code == 200, prep_es_clean.text
+    assert prep_es_clean.json()["application"]["cv_qa_warnings"] == {}
+
+    detail_after_clean = client.get(
+        f"/api/users/{user_id}/jobs/{job_id}",
+        params={"track_id": track.track_id},
+    )
+    assert detail_after_clean.status_code == 200
+    assert detail_after_clean.json()["applications"][0]["cv_qa_warnings"] == {}
