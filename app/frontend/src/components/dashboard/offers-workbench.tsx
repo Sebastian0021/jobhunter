@@ -1,5 +1,12 @@
 import * as React from "react"
-import { FileCheck2Icon, InboxIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  FileCheck2Icon,
+  InboxIcon,
+  PlusIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react"
 
 import { ManualOfferDialog } from "@/components/dashboard/manual-offer-dialog"
 import { OfferDossier } from "@/components/dashboard/offer-dossier"
@@ -40,7 +47,6 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type {
   JobDetailResponse,
   JobListItem,
-  QaViolationView,
   TrackSummary,
   UserSummary,
 } from "@/lib/api"
@@ -52,6 +58,7 @@ import {
   formatShortDate,
   formatSignedWeight,
   gradeBadgeVariant,
+  hasCvQaWarnings,
   statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
@@ -82,6 +89,7 @@ interface OffersWorkbenchProps {
   detailLoading: boolean
   onMutated: () => Promise<void>
   onDetailUpdated: (detail: JobDetailResponse) => void
+  onJobRejected?: (jobId: number) => void
   onManualOfferCreated: (created: JobDetailResponse, chosenTrackId: string | null) => Promise<void>
 }
 
@@ -120,39 +128,11 @@ export function OffersWorkbench({
   detailLoading,
   onMutated,
   onDetailUpdated,
+  onJobRejected,
   onManualOfferCreated,
 }: OffersWorkbenchProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
   const [manualDialogOpen, setManualDialogOpen] = React.useState(false)
-  const [qaWarningsByKey, setQaWarningsByKey] = React.useState<
-    Record<string, QaViolationView[]>
-  >({})
-
-  const selectedTrackIdForQa =
-    activeTrack?.track_id ??
-    selectedDetail?.matches[0]?.track_id ??
-    selectedDetail?.applications[0]?.track_id ??
-    "all"
-  const qaWarningsKey = selectedDetail
-    ? `${userId}:${selectedDetail.job.id}:${selectedTrackIdForQa}`
-    : null
-  const currentQaWarnings = qaWarningsKey ? (qaWarningsByKey[qaWarningsKey] ?? []) : []
-
-  const handleQaWarningsChange = React.useCallback(
-    (warnings: QaViolationView[]) => {
-      if (!qaWarningsKey) return
-      setQaWarningsByKey((prev) => {
-        if (warnings.length === 0) {
-          if (!(qaWarningsKey in prev)) return prev
-          const next = { ...prev }
-          delete next[qaWarningsKey]
-          return next
-        }
-        return { ...prev, [qaWarningsKey]: warnings }
-      })
-    },
-    [qaWarningsKey]
-  )
 
   const handleManualCreated = async (
     created: JobDetailResponse,
@@ -316,7 +296,7 @@ export function OffersWorkbench({
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
             <span>
-              {loading
+              {loading && items.length === 0
                 ? "Cargando ofertas..."
                 : `${total} ${total === 1 ? "oferta" : "ofertas"}`}
             </span>
@@ -325,7 +305,7 @@ export function OffersWorkbench({
             )}
           </div>
 
-          {loading ? (
+          {loading && items.length === 0 ? (
             <div className="flex flex-col gap-2">
               <Skeleton className="h-24 w-full rounded-xl" />
               <Skeleton className="h-24 w-full rounded-xl" />
@@ -448,6 +428,18 @@ export function OffersWorkbench({
                               : "PDF"}
                           </Badge>
                         )}
+                      {(activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled) &&
+                        hasCvQaWarnings(application) && (
+                          <Badge
+                            variant="outline"
+                            title="PDF con observaciones para revisar"
+                            aria-label="PDF con observaciones para revisar"
+                            className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                          >
+                            <AlertTriangleIcon data-icon="inline-start" />
+                            Revisar
+                          </Badge>
+                        )}
                       <span className="ml-auto font-mono text-[11px] text-muted-foreground">
                         {formatShortDate(job.published_at ?? job.ingested_at)}
                       </span>
@@ -461,16 +453,15 @@ export function OffersWorkbench({
 
         <div className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <OfferDossier
-            key={`desktop:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications.map((a) => `${a.track_id}:${a.updated_at}:${Object.keys(a.cv_variants ?? {}).join(",")}`).join("|") ?? ""}`}
+            key={`desktop:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}`}
             userId={userId}
             user={user}
             detail={selectedDetail}
             loading={detailLoading}
             activeTrack={activeTrack}
-            qaWarnings={currentQaWarnings}
-            onQaWarningsChange={handleQaWarningsChange}
             onMutated={onMutated}
             onDetailUpdated={onDetailUpdated}
+            onJobRejected={onJobRejected}
           />
         </div>
       </div>
@@ -485,16 +476,15 @@ export function OffersWorkbench({
           </SheetHeader>
           <div className="px-4 pb-6">
             <OfferDossier
-              key={`mobile:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}:${selectedDetail?.applications.map((a) => `${a.track_id}:${a.updated_at}:${Object.keys(a.cv_variants ?? {}).join(",")}`).join("|") ?? ""}`}
+              key={`mobile:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}`}
               userId={userId}
               user={user}
               detail={selectedDetail}
               loading={detailLoading}
               activeTrack={activeTrack}
-              qaWarnings={currentQaWarnings}
-              onQaWarningsChange={handleQaWarningsChange}
               onMutated={onMutated}
               onDetailUpdated={onDetailUpdated}
+              onJobRejected={onJobRejected}
             />
           </div>
         </SheetContent>
