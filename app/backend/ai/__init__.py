@@ -24,6 +24,12 @@ from app.backend.ai.config import (
     save_user_ai_settings,
     to_public_ai_settings_view,
 )
+from app.backend.ai.native_client import NativeLlmClient
+from app.backend.ai.provider import (
+    build_opencode_session_id,
+    build_provider_http_client,
+    build_pydantic_ai_model,
+)
 from app.backend.ai.resolver import (
     LlmClientProtocol,
     resolve_llm_client,
@@ -42,9 +48,13 @@ __all__ = [
     "AiSettingsPublicView",
     "AiSettingsUpdateRequest",
     "LlmClientProtocol",
+    "NativeLlmClient",
     "UserAiSettings",
     "apply_ai_settings_update",
     "apply_connection_test_overrides",
+    "build_opencode_session_id",
+    "build_provider_http_client",
+    "build_pydantic_ai_model",
     "get_provider_preset",
     "is_local_base_url",
     "load_user_ai_settings",
