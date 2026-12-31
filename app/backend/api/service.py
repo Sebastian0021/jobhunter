@@ -212,6 +212,39 @@ def _effective_cv_enabled(user: UserProfile, track: TrackProfile) -> bool:
     return track.cv_enabled if track.cv_enabled is not None else user.cv_enabled
 
 
+def _parse_cv_qa_warnings(
+    raw: str | None,
+    valid_langs: set[str],
+    has_pdf: bool,
+) -> dict[str, list[QaViolationView]]:
+    if not raw or not has_pdf:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    result: dict[str, list[QaViolationView]] = {}
+    for lang_key, items in loaded.items():
+        lang = str(lang_key)
+        if valid_langs and lang not in valid_langs:
+            continue
+        if not isinstance(items, list):
+            continue
+        parsed_items: list[QaViolationView] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                parsed_items.append(QaViolationView.model_validate(item))
+            except Exception:  # noqa: BLE001
+                continue
+        if parsed_items:
+            result[lang] = parsed_items
+    return result
+
+
 def _row_to_application_view(
     row: sqlite3.Row,
     *,
@@ -225,13 +258,17 @@ def _row_to_application_view(
     job_id = int(row[f"{prefix}job_id"])
     track_id = str(row[f"{prefix}track_id"])
     safe_pdf = resolve_safe_cv_pdf_path(row[f"{prefix}cv_pdf_path"], data_dir)
+    row_keys = set(row.keys())
     variants_col = f"{prefix}cv_variants_json"
-    raw_variants = row[variants_col] if variants_col in set(row.keys()) else None
+    raw_variants = row[variants_col] if variants_col in row_keys else None
     cv_variants: dict[str, str] = {}
     for lang, raw_path in _parse_str_dict(raw_variants).items():
         if resolve_safe_cv_pdf_path(raw_path, data_dir) is not None:
             cv_variants[lang] = f"{url_prefix}/jobs/{job_id}/tracks/{track_id}/cv.pdf?lang={lang}"
     has_pdf = safe_pdf is not None or bool(cv_variants)
+    warnings_col = f"{prefix}cv_qa_warnings_json"
+    raw_warnings = row[warnings_col] if warnings_col in row_keys else None
+    cv_qa_warnings = _parse_cv_qa_warnings(raw_warnings, set(cv_variants.keys()), has_pdf)
     return ApplicationSummaryView(
         job_id=job_id,
         track_id=track_id,
@@ -241,6 +278,7 @@ def _row_to_application_view(
             f"{url_prefix}/jobs/{job_id}/tracks/{track_id}/cv.pdf" if has_pdf else None
         ),
         cv_variants=cv_variants,
+        cv_qa_warnings=cv_qa_warnings,
         form_answers=_parse_str_dict(row[f"{prefix}form_answers_json"]),
         notes=row[f"{prefix}notes"],
         applied_at=_parse_dt(row[f"{prefix}applied_at"]),
@@ -552,6 +590,7 @@ _APP_SELECT_COLUMNS = """
     a.status AS a_status,
     a.cv_pdf_path AS a_cv_pdf_path,
     a.cv_variants_json AS a_cv_variants_json,
+    a.cv_qa_warnings_json AS a_cv_qa_warnings_json,
     a.form_answers_json AS a_form_answers_json,
     a.notes AS a_notes,
     a.applied_at AS a_applied_at,

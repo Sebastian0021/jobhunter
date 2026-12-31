@@ -583,6 +583,7 @@ def build_rendercv_yaml_dict(
     resolved_theme = resolve_rendercv_theme(track.cv_settings.theme)
     design_block: dict[str, Any] = {
         "theme": resolved_theme,
+        "header": {"connections": {"phone_number_format": "international"}},
         "links": {"underline": bool(track.cv_settings.underline_links)},
         "page": {
             "show_footer": False,
@@ -608,7 +609,11 @@ def build_rendercv_yaml_dict(
         }
     if compact_level > 0:
         for key, value in _GENTLE_COMPACT_PRESET.items():
-            design_block[key] = dict(value) if isinstance(value, dict) else value
+            existing = design_block.get(key)
+            if isinstance(existing, dict) and isinstance(value, dict):
+                design_block[key] = {**existing, **value}
+            else:
+                design_block[key] = dict(value) if isinstance(value, dict) else value
 
     payload: dict[str, Any] = {
         "cv": cv_block,
@@ -992,7 +997,7 @@ def prepare_tailored_cv_for_job(
         answers_json = json.dumps(primary_artifact.form_answers, ensure_ascii=False)
         with write_transaction(conn):
             existing = conn.execute(
-                "SELECT status, cv_variants_json FROM applications "
+                "SELECT status, cv_variants_json, cv_qa_warnings_json FROM applications "
                 "WHERE user_id = ? AND job_id = ? AND track_id = ?;",
                 (user_id, job_id, track.track_id),
             ).fetchone()
@@ -1014,17 +1019,54 @@ def prepare_tailored_cv_for_job(
             for lang, art in variants.items():
                 merged_variants[lang] = str(art.pdf_path)
 
+            merged_qa_warnings: dict[str, list[dict[str, str]]] = {}
+            if existing and existing["cv_qa_warnings_json"]:
+                try:
+                    loaded_warnings = json.loads(existing["cv_qa_warnings_json"])
+                    if isinstance(loaded_warnings, dict):
+                        for raw_lang, raw_items in loaded_warnings.items():
+                            if isinstance(raw_items, list):
+                                parsed_items = [
+                                    {
+                                        "code": str(item["code"]),
+                                        "field_path": str(item["field_path"]),
+                                        "message": str(item["message"]),
+                                    }
+                                    for item in raw_items
+                                    if isinstance(item, dict)
+                                    and "code" in item
+                                    and "field_path" in item
+                                    and "message" in item
+                                ]
+                                if parsed_items:
+                                    merged_qa_warnings[str(raw_lang)] = parsed_items
+                except json.JSONDecodeError:
+                    pass
+            for lang, art in variants.items():
+                if art.qa_warnings:
+                    merged_qa_warnings[lang] = [
+                        {
+                            "code": w.code,
+                            "field_path": w.field_path,
+                            "message": w.message,
+                        }
+                        for w in art.qa_warnings
+                    ]
+                else:
+                    merged_qa_warnings.pop(lang, None)
+
             conn.execute(
                 """
                 INSERT INTO applications (
                     user_id, job_id, track_id, status, cv_pdf_path, cv_variants_json,
-                    form_answers_json, updated_at
+                    cv_qa_warnings_json, form_answers_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, job_id, track_id) DO UPDATE SET
                     status = excluded.status,
                     cv_pdf_path = excluded.cv_pdf_path,
                     cv_variants_json = excluded.cv_variants_json,
+                    cv_qa_warnings_json = excluded.cv_qa_warnings_json,
                     form_answers_json = excluded.form_answers_json,
                     updated_at = excluded.updated_at;
                 """,
@@ -1035,6 +1077,7 @@ def prepare_tailored_cv_for_job(
                     next_status,
                     str(primary_artifact.pdf_path),
                     json.dumps(merged_variants, ensure_ascii=False),
+                    json.dumps(merged_qa_warnings, ensure_ascii=False),
                     answers_json,
                     now,
                 ),

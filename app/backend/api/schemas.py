@@ -117,6 +117,12 @@ class TrackMatchView(ApiModel):
     scored_at: datetime | None = None
 
 
+class QaViolationView(ApiModel):
+    code: str
+    field_path: str
+    message: str
+
+
 class ApplicationSummaryView(ApiModel):
     job_id: int = Field(ge=1)
     track_id: TrackSlug
@@ -124,6 +130,7 @@ class ApplicationSummaryView(ApiModel):
     has_cv_pdf: bool = False
     cv_download_url: str | None = None
     cv_variants: dict[str, str] = Field(default_factory=dict)
+    cv_qa_warnings: dict[str, list[QaViolationView]] = Field(default_factory=dict)
     form_answers: dict[str, str] = Field(default_factory=dict)
     notes: str | None = None
     applied_at: datetime | None = None
@@ -190,12 +197,6 @@ class BatchScoreRequest(ApiModel):
 
 class BatchScoreResponse(ApiModel):
     scored_matches: int = Field(default=0, ge=0)
-
-
-class QaViolationView(ApiModel):
-    code: str
-    field_path: str
-    message: str
 
 
 class CvHallucinationErrorResponse(ApiModel):
