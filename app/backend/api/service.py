@@ -532,6 +532,7 @@ def list_track_summaries(bundle: RuntimeBundle) -> TracksListResponse:
             TrackSummary(
                 track_id=track.track_id,
                 display_name=track.display_name or track.track_id,
+                color=track.color,
                 purpose=track.purpose,
                 enabled=track.enabled,
                 is_default=track.is_default,
@@ -598,6 +599,41 @@ _APP_SELECT_COLUMNS = """
 """
 
 
+_EXCLUDED_APPLIED_STATUSES: tuple[str, ...] = (
+    ApplicationStatus.APPLIED.value,
+    ApplicationStatus.REPLIED.value,
+    ApplicationStatus.INTERVIEW.value,
+    ApplicationStatus.OFFER.value,
+    ApplicationStatus.REJECTED.value,
+    ApplicationStatus.ARCHIVED.value,
+)
+
+
+def _resolve_new_offer_cutoff(conn: sqlite3.Connection, user_id: str) -> datetime:
+    """Return latest successful/running scraper_runs.started_at for user (or 24h fallback)."""
+    row = conn.execute(
+        """
+        SELECT started_at
+        FROM scraper_runs
+        WHERE (user_id = ? OR (? = 'default' AND user_id IS NULL))
+          AND status IN (?, ?)
+        ORDER BY julianday(started_at) DESC, id DESC
+        LIMIT 1;
+        """,
+        (
+            user_id,
+            user_id,
+            ScraperRunStatus.SUCCESS.value,
+            ScraperRunStatus.RUNNING.value,
+        ),
+    ).fetchone()
+    if row is not None:
+        parsed = _parse_dt(row["started_at"])
+        if parsed is not None:
+            return parsed
+    return datetime.now(UTC) - timedelta(hours=24)
+
+
 def list_jobs(
     bundle: RuntimeBundle,
     *,
@@ -605,6 +641,7 @@ def list_jobs(
     prefilter_only: bool = True,
     grade: ScoreGrade | None = None,
     application_status: ApplicationStatus | None = None,
+    exclude_applied: bool = False,
     source_id: str | None = None,
     max_age_days: int | None = None,
     min_lexical_score: float | None = None,
@@ -622,6 +659,7 @@ def list_jobs(
     user_id = bundle.user.user_id
     where_clauses: list[str] = []
     params: list[Any] = []
+    excluded_placeholders = ", ".join("?" for _ in _EXCLUDED_APPLIED_STATUSES)
 
     if track_id is not None:
         joins = """
@@ -648,6 +686,9 @@ def list_jobs(
         if application_status is not None:
             where_clauses.append("a.status = ?")
             params.append(application_status.value)
+        elif exclude_applied:
+            where_clauses.append(f"(a.status IS NULL OR a.status NOT IN ({excluded_placeholders}))")
+            params.extend(_EXCLUDED_APPLIED_STATUSES)
         order_by = (
             "ORDER BY (jm.score_numeric IS NULL) ASC, jm.score_numeric DESC, "
             "(jm.lexical_score IS NULL) ASC, jm.lexical_score DESC, "
@@ -684,6 +725,13 @@ def list_jobs(
                 "WHERE a.job_id = j.id AND a.user_id = ? AND a.status = ?)"
             )
             params.extend([user_id, application_status.value])
+        elif exclude_applied:
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM applications AS a "
+                "WHERE a.job_id = j.id AND a.user_id = ? "
+                f"AND a.status IN ({excluded_placeholders}))"
+            )
+            params.extend([user_id, *_EXCLUDED_APPLIED_STATUSES])
 
     if source_id and source_id.strip():
         where_clauses.append("j.source_id = ?")
@@ -706,6 +754,7 @@ def list_jobs(
 
     conn = init_db(bundle.env.jobhunter_db_path)
     try:
+        new_cutoff = _resolve_new_offer_cutoff(conn, user_id)
         total_row = conn.execute(
             f"SELECT COUNT(*) AS total {joins} {where_sql};",
             tuple(params),
@@ -715,6 +764,16 @@ def list_jobs(
             f"SELECT {select_cols} {joins} {where_sql} {order_by} LIMIT ? OFFSET ?;",
             (*params, limit, offset),
         ).fetchall()
+        non_new_app_job_ids: set[int] = set()
+        if track_id is None and rows:
+            job_ids = [int(row["j_id"]) for row in rows]
+            job_placeholders = ", ".join("?" for _ in job_ids)
+            non_new_rows = conn.execute(
+                "SELECT DISTINCT job_id FROM applications "
+                f"WHERE user_id = ? AND status != ? AND job_id IN ({job_placeholders});",
+                (user_id, ApplicationStatus.NEW.value, *job_ids),
+            ).fetchall()
+            non_new_app_job_ids = {int(r["job_id"]) for r in non_new_rows}
     finally:
         conn.close()
 
@@ -732,7 +791,19 @@ def list_jobs(
             if track_id is not None
             else None
         )
-        items.append(JobListItem(job=job_view, match=match_view, application=app_view))
+        if track_id is not None:
+            has_non_new_app = app_view is not None and app_view.status != ApplicationStatus.NEW
+        else:
+            has_non_new_app = job_view.id in non_new_app_job_ids
+        is_new = job_view.ingested_at >= new_cutoff and not has_non_new_app
+        items.append(
+            JobListItem(
+                job=job_view,
+                match=match_view,
+                application=app_view,
+                is_new=is_new,
+            )
+        )
 
     return JobsListResponse(total=total, items=items)
 
@@ -1493,6 +1564,7 @@ def _track_to_scoring_view(
     return TrackScoringConfigView(
         track_id=track.track_id,
         display_name=track.display_name or track.track_id,
+        color=track.color,
         purpose=track.purpose,
         enabled=track.enabled,
         is_default=track.is_default,
@@ -1572,6 +1644,8 @@ def update_track_scoring_config(
             msg = "display_name cannot be empty"
             raise ValueError(msg)
         updates["display_name"] = cleaned_name
+    if "color" in update.model_fields_set:
+        updates["color"] = update.color
     if update.purpose is not None:
         updates["purpose"] = update.purpose.strip()
     if update.enabled is not None:
@@ -1593,8 +1667,16 @@ def update_track_scoring_config(
     if update.form_answers is not None:
         updates["form_answers"] = update.form_answers
     if update.cv_settings is not None:
+        excluded_ids = (
+            _clean_str_list(update.cv_settings.excluded_evidence_ids)
+            if "excluded_evidence_ids" in update.cv_settings.model_fields_set
+            else list(track.cv_settings.excluded_evidence_ids)
+        )
         updates["cv_settings"] = update.cv_settings.model_copy(
-            update={"evidence_tags": _clean_str_list(update.cv_settings.evidence_tags)}
+            update={
+                "evidence_tags": _clean_str_list(update.cv_settings.evidence_tags),
+                "excluded_evidence_ids": excluded_ids,
+            }
         )
 
     merged_profile = track.model_copy(update=updates)
