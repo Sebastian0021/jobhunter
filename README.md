@@ -91,3 +91,21 @@ docker compose up -d --build
 - **Uptime Kuma v2:** `http://127.0.0.1:3001` — configurá un monitor HTTP en `http://job-hunter:8000/health/scrapers?strict=true` (HTTP `200` sano / `503` si falla algún conector habilitado) y opcionalmente `http://job-hunter:8000/health`.
 - **Healthchecks.io (*dead-man's switch*):** definí `HEALTHCHECKS_PING_URL` en `.env` para recibir pings no bloqueantes (`/start`, éxito, `/fail`) en cada ingesta real (nunca en `--dry-run`, sin exponer la URL en logs).
 - **Backups online seguros de SQLite WAL:** usá `./scripts/backup-db.sh` (o `uv run python -m app.hermes.cli backup-db`, también incluido como cron diario `job-hunter-db-backup`). Emplea `sqlite3.Connection.backup()`, valida `PRAGMA integrity_check`, aplica permisos `0600` y rota copias antiguas en `data/backups/`.
+
+## Actualizaciones seguras, Staging aislado y SemVer 2.0.0
+
+- **Versionado SemVer 2.0.0 (`vMAJOR.MINOR.PATCH`):** cada release estable en `main` sincroniza `pyproject.toml`, `GET /health` (`version`), `CHANGELOG.md` (formato *Keep a Changelog*) y un tag limpio `vMAJOR.MINOR.PATCH` (sin sufijos) que dispara automáticamente `.github/workflows/release.yml` para publicar el GitHub Release.
+  - **`PATCH`** (`0.9.0 → 0.9.1`): correcciones de bugs, UX/QA o tooling sin cambios de contrato.
+  - **`MINOR`** (`0.9.0 → 0.10.0`): nuevas funciones o migraciones SQLite retrocompatibles.
+  - **`MAJOR`** (`0.9.x → 1.0.0` / `1.x → 2.0.0`): hitos mayores o cambios que requieren confirmación explícita.
+- **Actualización segura con backup y rollback (`scripts/update.sh`):**
+  ```bash
+  ./scripts/update.sh --check          # Muestra versión actual vs remota, tipo PATCH/MINOR/MAJOR y notas sin modificar nada
+  ./scripts/update.sh                  # Crea backup WAL + snapshot SHA-256/0600, actualiza, compila, verifica integridad y hace rollback si algo falla
+  ./scripts/update.sh --allow-major    # Autoriza explícitamente un salto MAJOR tras revisar Migration Notes
+  ```
+- **Entorno de pruebas / staging aislado (`scripts/run-staging.sh`):** levanta la rama actual en **`http://127.0.0.1:8001`** usando `.staging-data/` (completamente separado de `data/` en `:8000` y bloqueado para no escribir en producción):
+  ```bash
+  ./scripts/run-staging.sh             # Staging limpio en :8001 con .staging-data/
+  ./scripts/run-staging.sh --copy-data # Clona snapshot WAL-safe de data/ a .staging-data/ antes de levantar :8001
+  ```

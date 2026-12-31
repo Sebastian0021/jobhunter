@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -13,7 +14,9 @@ from typing import Any
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 
+from app.backend.api.main import create_app
 from app.shared.config import EnvSettings, save_user_contact
 from app.shared.contracts import (
     AppYamlConfig,
@@ -640,3 +643,42 @@ def test_run_staging_script_isolates_data_and_copies_safely(tmp_path: Path) -> N
         check=False,
     )
     assert refused.returncode != 0
+
+
+# ---------------------------------------------------------------------------
+# Release SemVer, /health.version, and CHANGELOG.md consistency tests
+# ---------------------------------------------------------------------------
+
+
+def test_pyproject_version_is_semver_0_9_0() -> None:
+    version = get_project_version(REPO_ROOT / "pyproject.toml")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"Expected clean SemVer, got {version!r}"
+    assert version == "0.9.0"
+
+
+def test_health_endpoint_exposes_project_version(tmp_path: Path) -> None:
+    data_dir, db_path, _ = _create_private_fixture(tmp_path)
+    env = EnvSettings(
+        _env_file=None,
+        jobhunter_data_dir=data_dir,
+        jobhunter_config_path=data_dir / "config.yaml",
+        jobhunter_db_path=db_path,
+    )
+    app = create_app(env)
+    expected_version = get_project_version()
+    assert app.version == expected_version
+
+    client = TestClient(app)
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok", "version": expected_version}
+
+
+def test_root_changelog_has_non_empty_section_for_current_version() -> None:
+    changelog_path = REPO_ROOT / "CHANGELOG.md"
+    assert changelog_path.is_file(), "CHANGELOG.md must exist at repository root"
+    current_version = get_project_version(REPO_ROOT / "pyproject.toml")
+    section = extract_changelog_section(changelog_path, current_version)
+    assert section, f"CHANGELOG.md is missing section for {current_version}"
+    assert "### Added" in section
+    assert "### Migration Notes" in section

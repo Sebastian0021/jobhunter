@@ -33,6 +33,7 @@ class ApiModel(StrictModel):
 
 class HealthLivenessResponse(ApiModel):
     status: Literal["ok"] = "ok"
+    version: str
 
 
 class IngestorHealthItem(ApiModel):

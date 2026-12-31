@@ -82,6 +82,7 @@ from app.shared.config import (
     load_user_bundle,
 )
 from app.shared.contracts import ApplicationStatus, MasterFacts, ScoreGrade, UserContactProfile
+from app.shared.update_verify import get_project_version
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _RESERVED_PREFIXES = ("api", "health")
@@ -159,7 +160,7 @@ def create_app(
 
     fastapi_app = FastAPI(
         title="job-hunter API",
-        version="0.2.0",
+        version=get_project_version(),
         description=(
             "Self-hosted human-in-the-loop multi-user and multi-profile job search, "
             "anti-hallucination CV tailoring, live SSE ingestion, and application tracking API."
@@ -186,7 +187,7 @@ def create_app(
 
     @fastapi_app.get("/health", response_model=HealthLivenessResponse, tags=["health"])
     def health_liveness() -> HealthLivenessResponse:
-        return HealthLivenessResponse()
+        return HealthLivenessResponse(version=get_project_version())
 
     @fastapi_app.get("/health/scrapers", response_model=ScraperHealthResponse, tags=["health"])
     def health_scrapers(
