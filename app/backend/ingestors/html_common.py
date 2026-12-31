@@ -20,7 +20,11 @@ from bs4 import BeautifulSoup
 
 from app.backend.ingestors.base import canonicalize_url
 from app.shared.contracts import IngestorConfig, TrackProfile
-from app.shared.locations import PortalName, translate_locations_for_portal
+from app.shared.locations import (
+    PortalName,
+    normalize_location_token,
+    translate_locations_for_portal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -438,7 +442,7 @@ def _dedupe_pairs(pairs: Iterable[tuple[str, str | None]]) -> list[tuple[str, st
     deduped: list[tuple[str, str | None]] = []
     seen: set[tuple[str, str]] = set()
     for query, location in pairs:
-        key = (query.casefold(), (location or "").casefold())
+        key = (normalize_location_token(query), normalize_location_token(location))
         if key in seen:
             continue
         seen.add(key)

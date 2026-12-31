@@ -1314,6 +1314,8 @@ export interface components {
             portal_preview: {
                 [key: string]: string[];
             };
+            /** Synonyms */
+            synonyms: string[];
         };
         /** ManualOfferRequest */
         ManualOfferRequest: {
