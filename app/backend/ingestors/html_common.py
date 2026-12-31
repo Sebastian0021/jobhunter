@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 
 from app.backend.ingestors.base import canonicalize_url
 from app.shared.contracts import IngestorConfig, TrackProfile
+from app.shared.locations import PortalName, translate_locations_for_portal
 
 logger = logging.getLogger(__name__)
 
@@ -393,5 +394,72 @@ def resolve_ingestor_query_location_pairs(
         track_location = param_location or (track_locations[0] if track_locations else None)
         for query in _track_queries(track):
             pairs.append((query, track_location))
+
+    return _dedupe_pairs(pairs)
+
+
+def resolve_portal_query_locations(
+    config: IngestorConfig,
+    tracks: Sequence[TrackProfile] = (),
+    *,
+    portal: PortalName,
+    fallback_param_key: str = "location",
+) -> list[tuple[str, str | None]]:
+    """Resolve deduplicated (query, portal_location) pairs translating smart location presets."""
+    raw_fallback = _clean_optional_str(config.params.get(fallback_param_key))
+    if portal == "linkedin_guest":
+        raw_queries = config.params.get("queries")
+        if (
+            isinstance(raw_queries, Sequence)
+            and not isinstance(raw_queries, (str, bytes))
+            and raw_queries
+        ):
+            explicit_pairs = [
+                pair
+                for entry in raw_queries
+                if (pair := _parse_explicit_query_pair(entry, raw_fallback)) is not None
+            ]
+            if explicit_pairs:
+                return _dedupe_pairs(explicit_pairs)
+
+    if portal == "computrabajo":
+        fallback_loc: str | None = (
+            (slugify_search_term(raw_fallback) or None) if raw_fallback else None
+        )
+    else:
+        fallback_loc = raw_fallback
+
+    linked_tracks = iter_linked_enabled_tracks(config, tracks)
+
+    all_track_locations: list[str] = []
+    for track in linked_tracks:
+        all_track_locations.extend(_clean_str_list(track.locations))
+
+    if all_track_locations:
+        translated_shared = translate_locations_for_portal(all_track_locations, portal)
+        search_term_locations: list[str | None] = (
+            list(translated_shared) if translated_shared else [fallback_loc]
+        )
+    else:
+        search_term_locations = [fallback_loc]
+
+    pairs: list[tuple[str, str | None]] = [
+        (term, loc)
+        for term in _clean_str_list(config.params.get("search_terms"))
+        for loc in search_term_locations
+    ]
+
+    for track in linked_tracks:
+        raw_track_locs = _clean_str_list(track.locations)
+        if raw_track_locs:
+            translated_track_locs = translate_locations_for_portal(raw_track_locs, portal)
+            track_locations: list[str | None] = (
+                list(translated_track_locs) if translated_track_locs else [fallback_loc]
+            )
+        else:
+            track_locations = [fallback_loc]
+        for query in _track_queries(track):
+            for loc in track_locations:
+                pairs.append((query, loc))
 
     return _dedupe_pairs(pairs)

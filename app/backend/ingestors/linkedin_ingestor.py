@@ -18,7 +18,7 @@ from app.backend.ingestors.html_common import (
     fetch_html_content,
     iter_linked_enabled_tracks,
     parse_relative_date,
-    resolve_ingestor_query_location_pairs,
+    resolve_portal_query_locations,
     strip_html_to_text,
 )
 from app.shared.config import EnvSettings
@@ -146,7 +146,12 @@ class LinkedInGuestIngestor(BaseIngestor):
         )
 
     def fetch(self) -> list[JobOffer]:
-        pairs = resolve_ingestor_query_location_pairs(self.config, self.active_tracks)
+        pairs = resolve_portal_query_locations(
+            self.config,
+            self.active_tracks,
+            portal="linkedin_guest",
+            fallback_param_key="location",
+        )
         if not pairs:
             return []
 
