@@ -28,42 +28,10 @@ class LocationPreset:
 
 LOCATION_PRESETS: tuple[LocationPreset, ...] = (
     LocationPreset(
-        id="buenos-aires-amba",
-        label="Buenos Aires (CABA + GBA)",
-        description=(
-            "Cubre Capital Federal y Gran Buenos Aires "
-            "(Computrabajo: Capital Federal + GBA; Indeed: Buenos Aires; "
-            "LinkedIn: Buenos Aires + Greater Buenos Aires)."
-        ),
-        is_remote=False,
-        synonyms=(
-            "buenos aires",
-            "caba",
-            "capital federal",
-            "ciudad autonoma de buenos aires",
-            "gba",
-            "gran buenos aires",
-            "greater buenos aires",
-            "autonomous city of buenos aires",
-            "amba",
-            "buenos aires-gba",
-        ),
-        portal_translations={
-            "computrabajo": ("capital-federal", "buenos-aires-gba"),
-            "indeed_cffi": ("Buenos Aires",),
-            "linkedin_guest": (
-                "Buenos Aires, Argentina",
-                "Greater Buenos Aires, Argentina",
-            ),
-        },
-    ),
-    LocationPreset(
         id="caba",
-        label="Solo CABA (Capital Federal)",
+        label="CABA (Capital Federal)",
         description=(
-            "Enfoca la búsqueda en Capital Federal "
-            "(Computrabajo: Capital Federal; Indeed: Capital Federal, Buenos Aires; "
-            "LinkedIn: Buenos Aires, Argentina)."
+            "Busca ofertas en Ciudad Autónoma de Buenos Aires y suma sus sinónimos al prefiltro."
         ),
         is_remote=False,
         synonyms=(
@@ -80,11 +48,10 @@ LOCATION_PRESETS: tuple[LocationPreset, ...] = (
     ),
     LocationPreset(
         id="gba",
-        label="Solo GBA (Gran Buenos Aires)",
+        label="GBA (Gran Buenos Aires)",
         description=(
-            "Enfoca la búsqueda en Gran Buenos Aires "
-            "(Computrabajo: Buenos Aires-GBA; Indeed: Gran Buenos Aires, Buenos Aires; "
-            "LinkedIn: Greater Buenos Aires, Argentina)."
+            "Busca ofertas en Gran Buenos Aires (zonas norte, oeste y sur) "
+            "y suma sus sinónimos al prefiltro."
         ),
         is_remote=False,
         synonyms=(
@@ -105,10 +72,7 @@ LOCATION_PRESETS: tuple[LocationPreset, ...] = (
     LocationPreset(
         id="remoto-argentina",
         label="Remoto desde Argentina",
-        description=(
-            "Prioriza puestos remotos o teletrabajo en Argentina/LATAM "
-            "(Computrabajo: sin filtro geográfico; Indeed: Remoto; LinkedIn: Argentina)."
-        ),
+        description=("Prioriza puestos remotos o teletrabajo disponibles desde Argentina y LATAM."),
         is_remote=True,
         synonyms=(
             "remoto",
@@ -127,21 +91,41 @@ LOCATION_PRESETS: tuple[LocationPreset, ...] = (
 )
 
 _PRESETS_BY_ID: dict[str, LocationPreset] = {preset.id: preset for preset in LOCATION_PRESETS}
-# More specific presets must be evaluated before the broad AMBA umbrella preset.
-_SYNONYM_PRIORITY_IDS: tuple[str, ...] = (
-    "caba",
-    "gba",
-    "remoto-argentina",
-    "buenos-aires-amba",
+_COMPOSITE_LOCATION_ALIASES: dict[str, tuple[str, ...]] = {
+    "buenos-aires-amba": ("caba", "gba"),
+    "buenos aires": ("caba", "gba"),
+    "buenos aires (caba + gba)": ("caba", "gba"),
+    "amba": ("caba", "gba"),
+    "solo caba (capital federal)": ("caba",),
+    "solo gba (gran buenos aires)": ("gba",),
+}
+_NON_GEOGRAPHIC_LOCATION_TOKENS: frozenset[str] = frozenset(
+    {
+        "hibrido",
+        "hybrid",
+        "presencial",
+        "onsite",
+        "on-site",
+        "in-person",
+        "semi-presencial",
+        "semipresencial",
+        "full-time",
+        "part-time",
+    }
 )
+_AMBA_BROAD_SYNONYMS: tuple[str, ...] = ("buenos aires", "amba", "buenos aires-gba")
 
 
-def _normalize_location_token(text: str | None) -> str:
+def normalize_location_token(text: str | None) -> str:
+    """Normalize a location/query token by stripping accents, lowercasing, and collapsing spaces."""
     if not text:
         return ""
     decomposed = unicodedata.normalize("NFKD", text)
     ascii_folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return _WHITESPACE_RE.sub(" ", ascii_folded.casefold()).strip()
+
+
+_normalize_location_token = normalize_location_token
 
 
 def _slugify_location(term: str) -> str:
@@ -155,45 +139,99 @@ def list_location_presets() -> tuple[LocationPreset, ...]:
     return LOCATION_PRESETS
 
 
-def resolve_location_preset(raw: str) -> LocationPreset | None:
-    """Resolve a preset ID, UI label, or synonym into its canonical LocationPreset."""
+def is_non_geographic_location_token(raw: str) -> bool:
+    """Return True if raw is a work-modality/schedule token rather than a geographic location."""
+    normalized = _normalize_location_token(raw)
+    return bool(normalized) and normalized in _NON_GEOGRAPHIC_LOCATION_TOKENS
+
+
+def resolve_location_preset_ids(raw: str) -> tuple[str, ...]:
+    """Resolve a preset ID, legacy composite alias, UI label, or synonym into preset IDs."""
     normalized = _normalize_location_token(raw)
     if not normalized:
-        return None
+        return ()
+
+    if normalized in _COMPOSITE_LOCATION_ALIASES:
+        return _COMPOSITE_LOCATION_ALIASES[normalized]
 
     for preset in LOCATION_PRESETS:
-        if normalized == _normalize_location_token(preset.id) or normalized == (
-            _normalize_location_token(preset.label)
+        if normalized in (
+            _normalize_location_token(preset.id),
+            _normalize_location_token(preset.label),
         ):
-            return preset
+            return (preset.id,)
 
-    ordered_presets = [
-        _PRESETS_BY_ID[pid] for pid in _SYNONYM_PRIORITY_IDS if pid in _PRESETS_BY_ID
-    ]
-    ordered_presets.extend(
-        preset for preset in LOCATION_PRESETS if preset.id not in _SYNONYM_PRIORITY_IDS
-    )
-    for preset in ordered_presets:
+    for preset in LOCATION_PRESETS:
         if any(normalized == _normalize_location_token(syn) for syn in preset.synonyms):
-            return preset
+            return (preset.id,)
 
+    return ()
+
+
+def resolve_location_preset(raw: str) -> LocationPreset | None:
+    """Backwards-compatible resolver returning a LocationPreset iff raw resolves to one preset."""
+    preset_ids = resolve_location_preset_ids(raw)
+    if len(preset_ids) == 1:
+        return _PRESETS_BY_ID.get(preset_ids[0])
     return None
+
+
+def canonicalize_locations(locations: Sequence[str]) -> list[str]:
+    """Expand aliases to canonical preset IDs, strip non-geographic tokens, and dedupe free text."""
+    preset_ids: list[str] = []
+    seen_presets: set[str] = set()
+    manual_locations: list[str] = []
+    seen_manuals: set[str] = set()
+
+    for raw in locations:
+        cleaned = raw.strip()
+        if not cleaned or is_non_geographic_location_token(cleaned):
+            continue
+        resolved_ids = resolve_location_preset_ids(cleaned)
+        if resolved_ids:
+            for pid in resolved_ids:
+                if pid not in seen_presets:
+                    seen_presets.add(pid)
+                    preset_ids.append(pid)
+            continue
+        norm = _normalize_location_token(cleaned)
+        if norm and norm not in seen_manuals:
+            seen_manuals.add(norm)
+            manual_locations.append(cleaned)
+
+    return [*preset_ids, *manual_locations]
 
 
 def expand_location_match_terms(locations: Sequence[str]) -> list[str]:
     """Expand track locations into deduplicated normalized match terms (synonyms + free text)."""
     expanded: list[str] = []
     seen: set[str] = set()
+    active_preset_ids: set[str] = set()
+
+    def _add(term: str) -> None:
+        norm = _normalize_location_token(term)
+        if not norm or norm in seen:
+            return
+        seen.add(norm)
+        expanded.append(norm)
 
     for raw in locations:
-        preset = resolve_location_preset(raw)
-        candidates = preset.synonyms if preset is not None else (raw,)
-        for term in candidates:
-            norm = _normalize_location_token(term)
-            if not norm or norm in seen:
-                continue
-            seen.add(norm)
-            expanded.append(norm)
+        if is_non_geographic_location_token(raw):
+            continue
+        resolved_ids = resolve_location_preset_ids(raw)
+        if resolved_ids:
+            for pid in resolved_ids:
+                active_preset_ids.add(pid)
+                preset = _PRESETS_BY_ID.get(pid)
+                if preset is not None:
+                    for syn in preset.synonyms:
+                        _add(syn)
+        else:
+            _add(raw)
+
+    if {"caba", "gba"}.issubset(active_preset_ids):
+        for broad_term in _AMBA_BROAD_SYNONYMS:
+            _add(broad_term)
 
     return expanded
 
@@ -201,9 +239,10 @@ def expand_location_match_terms(locations: Sequence[str]) -> list[str]:
 def has_remote_location_preset(locations: Sequence[str]) -> bool:
     """Return True if any entry resolves to a remote-enabled location preset."""
     for raw in locations:
-        preset = resolve_location_preset(raw)
-        if preset is not None and preset.is_remote:
-            return True
+        for pid in resolve_location_preset_ids(raw):
+            preset = _PRESETS_BY_ID.get(pid)
+            if preset is not None and preset.is_remote:
+                return True
     return False
 
 
@@ -212,27 +251,47 @@ def translate_locations_for_portal(
     portal: PortalName,
 ) -> list[str]:
     """Translate presets and free-text locations into deduplicated portal-specific queries."""
+    active_preset_ids: set[str] = set()
+    for raw in locations:
+        cleaned = raw.strip()
+        if not cleaned or is_non_geographic_location_token(cleaned):
+            continue
+        active_preset_ids.update(resolve_location_preset_ids(cleaned))
+
+    consolidate_indeed_ba = portal == "indeed_cffi" and {"caba", "gba"}.issubset(active_preset_ids)
+    emitted_indeed_ba = False
+
     translated: list[str] = []
     seen: set[str] = set()
 
+    def _append(item: str) -> None:
+        key = _normalize_location_token(item)
+        if key in seen:
+            return
+        seen.add(key)
+        translated.append(item)
+
     for raw in locations:
         cleaned = raw.strip()
-        if not cleaned:
+        if not cleaned or is_non_geographic_location_token(cleaned):
             continue
-        preset = resolve_location_preset(cleaned)
-        if preset is not None:
-            candidates = preset.portal_translations.get(portal, ())
+        resolved_ids = resolve_location_preset_ids(cleaned)
+        if resolved_ids:
+            for pid in resolved_ids:
+                if consolidate_indeed_ba and pid in {"caba", "gba"}:
+                    if not emitted_indeed_ba:
+                        _append("Buenos Aires")
+                        emitted_indeed_ba = True
+                    continue
+                preset = _PRESETS_BY_ID.get(pid)
+                if preset is not None:
+                    for item in preset.portal_translations.get(portal, ()):
+                        _append(item)
         elif portal == "computrabajo":
             slug = _slugify_location(cleaned)
-            candidates = (slug,) if slug else ()
+            if slug:
+                _append(slug)
         else:
-            candidates = (cleaned,)
-
-        for item in candidates:
-            key = item.casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            translated.append(item)
+            _append(cleaned)
 
     return translated

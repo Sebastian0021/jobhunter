@@ -238,6 +238,7 @@ class LocationPresetView(ApiModel):
     label: str
     description: str
     is_remote: bool = False
+    synonyms: list[str] = Field(default_factory=list)
     portal_preview: dict[str, list[str]] = Field(default_factory=dict)
 
 

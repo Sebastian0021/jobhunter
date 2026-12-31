@@ -19,7 +19,8 @@ from app.shared.contracts import (
 from app.shared.locations import (
     expand_location_match_terms,
     has_remote_location_preset,
-    resolve_location_preset,
+    list_location_presets,
+    resolve_location_preset_ids,
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -120,10 +121,12 @@ def _evaluate_location(
     if is_remote:
         return True, 1.0
     if has_remote_location_preset(track.locations):
+        presets_by_id = {preset.id: preset for preset in list_location_presets()}
         remote_terms = [
             term
             for raw_loc in track.locations
-            if (preset := resolve_location_preset(raw_loc)) is not None and preset.is_remote
+            for preset_id in resolve_location_preset_ids(raw_loc)
+            if (preset := presets_by_id.get(preset_id)) is not None and preset.is_remote
             for term in preset.synonyms
         ]
         if any(
