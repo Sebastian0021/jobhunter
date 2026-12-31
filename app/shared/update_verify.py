@@ -98,7 +98,7 @@ def classify_update(current_version: str, target_version: str) -> UpdateKind:
 
 def _normalize_changelog_tag(raw: str) -> str:
     cleaned = raw.strip()
-    if cleaned.lower() == "unreleased":
+    if cleaned.lower() in {"unreleased", "sin publicar"}:
         return "unreleased"
     return cleaned.lstrip("vV").lower()
 
