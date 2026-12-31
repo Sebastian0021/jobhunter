@@ -637,6 +637,7 @@ export function App() {
               <TabsContent value="kanban" className="pt-2">
                 <KanbanBoard
                   userId={activeUser.user_id}
+                  tracks={tracks}
                   items={applications}
                   loading={bootLoading || jobsLoading}
                   onInspectOffer={handleInspectFromKanban}
