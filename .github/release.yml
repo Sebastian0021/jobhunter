@@ -3,28 +3,28 @@ changelog:
     labels:
       - ignore-for-release
   categories:
-    - title: Added
+    - title: Agregado
       labels:
         - feat
         - feature
         - enhancement
-    - title: Changed
+    - title: Cambiado
       labels:
         - change
         - refactor
-    - title: Fixed
+    - title: Corregido
       labels:
         - fix
         - bug
-    - title: Documentation
+    - title: Documentación
       labels:
         - docs
         - documentation
-    - title: Maintenance
+    - title: Mantenimiento
       labels:
         - chore
         - ci
         - dependencies
-    - title: Other Changes
+    - title: Otros cambios
       labels:
         - "*"

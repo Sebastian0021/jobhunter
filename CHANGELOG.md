@@ -1,53 +1,75 @@
-# Changelog
+# Registro de cambios
 
-All notable changes to **job-hunter** are documented in this file.
+Todos los cambios relevantes de **job-hunter** se documentan en este archivo.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-using clean tags (`vMAJOR.MINOR.PATCH`).
+El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
+y el proyecto sigue [Versionado Semántico 2.0.0](https://semver.org/lang/es/)
+utilizando tags limpios (`vMAJOR.MINOR.PATCH`).
 
-## [Unreleased]
+## [Sin publicar]
+
+## [0.9.1] - 2026-12-31
+
+### Agregado
+- **Catálogo de Zonas inteligentes (`app/shared/locations.py`):** presets canónicos `buenos-aires-amba` (*Buenos Aires (CABA + GBA)*), `caba` (*Solo CABA (Capital Federal)*), `gba` (*Solo GBA (Gran Buenos Aires)*) y `remoto-argentina` (*Remoto desde Argentina*), con traducción automática por motor (`computrabajo`, `indeed_cffi`, `linkedin_guest`), expansión de sinónimos en `prefilter.py` y exposición en API/OpenAPI (`location_presets`).
+- **Selector visual de Zonas inteligentes en el Dashboard:** botones toggle en *Exclusiones, ubicación y umbral* separados de *Ubicaciones manuales adicionales*, con detalle de cómo se traduce cada zona en los portales, más pie contextual (`CardFooter`) con el botón **Guardar y recalcular ofertas** cuando hay cambios sin guardar.
+- **Resiliencia ante HTTP `429` y `503` en `html_common.py` y `linkedin_ingestor.py`:** soporte para `Retry-After` acotado, backoff exponencial con jitter y corte temprano tras bloqueos consecutivos de rate-limit, con reporte de degradación/error en `pipeline.py`, `scraper_runs` y eventos SSE `ingestor_done`.
+- **Soporte de `## [Sin publicar]` en `app/shared/update_verify.py`:** el extractor de notas reconoce tanto `## [Sin publicar]` como `## [Unreleased]`.
+
+### Cambiado
+- **Releases y notas de parches 100% en español:** traducción completa de `CHANGELOG.md` (incluyendo historial `0.7.0`–`0.9.0`) y de las categorías de `.github/release.yml` (`Agregado`, `Cambiado`, `Corregido`, `Documentación`, `Mantenimiento`, `Otros cambios`).
+- **Alertas ámbar diferenciadas para avisos parciales de rate-limit:** `IngestProgressDrawer` y `ScrapersPanel` distinguen advertencias parciales (por ejemplo, consultas limitadas por LinkedIn con ofertas parciales) de fallos totales.
+
+### Corregido
+- **Etiquetas duplicadas silenciosas en `ChipListEditor`:** al intentar agregar una etiqueta ya existente (sin distinguir mayúsculas ni minúsculas), ahora se muestra un aviso inline accesible en español en lugar de descartarla en silencio.
+- **Rate-limit silencioso en LinkedIn Guest:** si `linkedin_guest` devuelve `0` ofertas debido a bloqueos `HTTP 429`, `scraper_runs` ahora registra `status = error` y el motivo en `error_message` en lugar de reportar `success`.
+
+### Notas de migración
+- **Cero migraciones SQLite:** `0.9.1` es 100% retrocompatible con `data/`, `.env`, `contact.yaml` y archivos `tracks/*.yaml` existentes.
+- Las ubicaciones previas cargadas como texto libre (`"Buenos Aires"`, `"CABA"`, `"GBA"`, `"Remoto"`, etc.) siguen funcionando sin cambios y se traducen automáticamente a sinónimos y parámetros de cada portal.
+- `AEOK` (`aeok_ingestor.py`) permanece sin cambios en esta versión.
+- Comando recomendado de actualización: `./scripts/update.sh --check` seguido de `./scripts/update.sh`.
 
 ## [0.9.0] - 2026-12-31
 
-### Added
-- **Unified Explorer workflow & status filtering:** added `exclude_applied` query support and computed `is_new` indicators in `/api/users/{user_id}/jobs` and `/api/jobs` (zero SQLite migrations), hiding applied/closed offers by default in *Explorar ofertas* while highlighting offers from the latest ingestion run.
-- **Profile colors & editable *Mi Carrera* scope matrix:** added optional `TrackProfile.color` (8 accessible semantic tokens with deterministic fallback) and `CvSettings.excluded_evidence_ids` enforced end-to-end in `filter_facts_for_track` and `qa_cv_gate` (`EXCLUDED_EVIDENCE`). Added interactive color picker, *"Usar toda Mi Carrera"* vs real tag chips, per-item include/exclude toggles, and color profile pills in `CareerBankEditor` and `TopBar`.
-- **Operational Kanban `Sheet`:** clicking any Kanban card now opens a dedicated side `Sheet` to edit personal notes, change stages, inspect/download ES/EN PDFs (with persistent amber QA alerts), and jump back to *Explorar ofertas*.
-- **Safe update engine (`app/shared/update_verify.py` + `scripts/update.sh`):** automatic SemVer classification (`PATCH` / `MINOR` / `MAJOR`), `--check` dry-run with `CHANGELOG.md` notes, `MAJOR` guard requiring `--allow-major`, online WAL SQLite backups via `scripts/backup-db.sh`, SHA-256 + `0600` permission snapshots of private files, post-update Pydantic + SQLite integrity verification, and automatic rollback on failure.
-- **Isolated staging environment (`scripts/run-staging.sh`):** runs the app on `http://127.0.0.1:8001` with `.staging-data/` isolated from production `data/`, including optional `--copy-data` WAL-safe snapshot cloning.
-- **Versioning & automated GitHub Releases:** exposed `version` from `pyproject.toml` on `GET /health` and FastAPI metadata, added `.github/workflows/release.yml` and `.github/release.yml`, and added shell syntax + SemVer/changelog guardrails to `scripts/check.sh`.
+### Agregado
+- **Flujo unificado en *Explorar ofertas* y filtrado por estado:** soporte de consulta `exclude_applied` e indicador calculado `is_new` en `/api/users/{user_id}/jobs` y `/api/jobs` (cero migraciones SQLite), ocultando por defecto ofertas postuladas o cerradas en *Explorar ofertas* y destacando las de la última búsqueda.
+- **Colores de perfil y matriz editable de alcance de *Mi Carrera*:** campos opcionales `TrackProfile.color` (8 tokens semánticos accesibles con fallback determinista) y `CvSettings.excluded_evidence_ids` aplicados de punta a punta en `filter_facts_for_track` y `qa_cv_gate` (`EXCLUDED_EVIDENCE`). Se sumaron selector interactivo de color, opción *"Usar toda Mi Carrera"* frente a etiquetas reales, toggles por ítem para incluir/excluir evidencias y píldoras de color de perfil en `CareerBankEditor` y `TopBar`.
+- **Panel lateral operativo (`Sheet`) en Kanban:** al hacer clic en cualquier tarjeta del tablero Kanban se abre un panel lateral dedicado para editar notas personales, cambiar de etapa, inspeccionar/descargar PDFs ES/EN (con alertas ámbar persistentes de QA) y volver directo a *Explorar ofertas*.
+- **Motor de actualización segura (`app/shared/update_verify.py` + `scripts/update.sh`):** clasificación SemVer automática (`PATCH` / `MINOR` / `MAJOR`), modo `--check` con notas desde `CHANGELOG.md`, protección `MAJOR` que exige `--allow-major`, backups SQLite WAL en línea mediante `scripts/backup-db.sh`, snapshots SHA-256 + permisos `0600` de archivos privados, verificación post-actualización de Pydantic + integridad SQLite y rollback automático ante fallos.
+- **Entorno de staging aislado (`scripts/run-staging.sh`):** levanta la aplicación en `http://127.0.0.1:8001` con `.staging-data/` aislado del directorio `data/` de producción, incluyendo clonado seguro `--copy-data` compatible con WAL.
+- **Versionado y GitHub Releases automatizados:** exposición de `version` desde `pyproject.toml` en `GET /health` y metadatos de FastAPI, incorporación de `.github/workflows/release.yml` y `.github/release.yml`, y validaciones de sintaxis shell + consistencia SemVer/changelog en `scripts/check.sh`.
 
-### Changed
-- **Unified affinity score in UI:** replaced dual *"Léx"* + AI scores on offer cards with a single clear score (`BotIcon` + grade/score when AI-evaluated, or clean base score otherwise), keeping `lexical_score` and `score_numeric` separated in SQLite.
-- **Cleaner `OfferDossier` hierarchy:** removed the oversized Kanban/notes block from *Explorar ofertas*, moved job description right below affinity breakdown, added compact action bar (`BookmarkIcon` toggle for *Guardada*, *Me postulé*, and `⋯` menu for secondary actions), and demoted *"Solo aptas / Todas"* to a subtle *Incluir descartadas por filtros* switch.
-- **Consistent Lucide icon glossary:** standardized status icons across Explorer, Dossier, and Kanban with zero semantic collision with AI icons (`BotIcon` / `SparklesIcon`).
+### Cambiado
+- **Puntaje de afinidad unificado en la UI:** se reemplazó la doble métrica *"Léx"* + IA en las tarjetas de ofertas por un único puntaje claro (`BotIcon` + nota/puntaje cuando tiene evaluación IA, o puntaje base limpio en caso contrario), manteniendo `lexical_score` y `score_numeric` separados en SQLite.
+- **Jerarquía más limpia en `OfferDossier`:** se retiró el bloque sobredimensionado de Kanban/notas de *Explorar ofertas*, se movió la descripción de la oferta justo debajo del desglose de afinidad, se agregó una barra de acciones compacta (toggle `BookmarkIcon` para *Guardada*, *Me postulé* y menú `⋯` para acciones secundarias) y se simplificó *"Solo aptas / Todas"* a un interruptor discreto *Incluir descartadas por filtros*.
+- **Glosario consistente de iconos Lucide:** estandarización de iconos de estado en *Explorar*, *Dossier* y *Kanban* sin colisión semántica con los iconos de IA (`BotIcon` / `SparklesIcon`).
 
-### Fixed
-- **Default status in `OfferDossier`:** newly ingested offers without an `applications` row now display as *Nueva* (unfilled bookmark) instead of falsely appearing as *Preseleccionada*.
-- **Deterministic URL hydration in ES/EN PDFs:** `rendercv_runner.py` now hydrates missing `certifications[*].url` and `projects[*].url` from `master_facts.yaml` by `evidence_id` before RenderCV compilation so clickable links are preserved even if an LLM omits them when translating.
-- **Mobile layout polish:** fixed horizontal overflow in `TabsList` and counter wrapping on narrow viewports (`390×844`).
+### Corregido
+- **Estado por defecto en `OfferDossier`:** las ofertas recién ingresadas sin fila en `applications` ahora se muestran como *Nueva* (marcador sin relleno) en lugar de figurar erróneamente como *Preseleccionada*.
+- **Hidratación determinista de URLs en PDFs ES/EN:** `rendercv_runner.py` ahora hidrata `certifications[*].url` y `projects[*].url` faltantes desde `master_facts.yaml` por `evidence_id` antes de compilar con RenderCV, preservando los enlaces clicables aunque un LLM los omita al traducir.
+- **Ajustes visuales en móvil:** corrección de desbordamiento horizontal en `TabsList` y saltos de línea en contadores en pantallas angostas (`390×844`).
 
-### Migration Notes
-- **Zero destructive SQLite migrations:** `0.9.0` is 100% backwards-compatible with existing `data/`, `.env`, `contact.yaml`, and SQLite databases from `0.8.x`.
-- Existing track YAML files without `color` or `cv_settings.excluded_evidence_ids` continue to load without changes and receive a stable deterministic color in the UI.
-- Recommended upgrade command: `./scripts/update.sh --check` followed by `./scripts/update.sh`.
+### Notas de migración
+- **Cero migraciones SQLite destructivas:** `0.9.0` es 100% retrocompatible con directorios `data/`, `.env`, `contact.yaml` y bases SQLite existentes de `0.8.x`.
+- Los archivos YAML de perfiles existentes sin `color` ni `cv_settings.excluded_evidence_ids` siguen cargando sin cambios y reciben un color determinista estable en la interfaz.
+- Comando recomendado de actualización: `./scripts/update.sh --check` seguido de `./scripts/update.sh`.
 
 ## [0.8.1] - 2026-12-30
 
-### Added
-- ATS-focused CV tailoring skill (`P1/P2/P3` prioritization, 2–3 projects, trim order) and non-blocking Spanish `qa_cv_gate` warnings (`strict_qa=False`, hard-blocking only PII/empty drafts).
-- Persistent per-variant (`es`/`en`) CV QA warnings (`005_cv_qa_warnings.sql`) surfaced in Explorer and Kanban.
+### Agregado
+- Skill de tailoring de CV orientado a ATS (priorización `P1/P2/P3`, 2–3 proyectos, orden de recorte) y advertencias no bloqueantes en español en `qa_cv_gate` (`strict_qa=False`, bloqueando solo PII o borradores vacíos).
+- Advertencias persistentes de QA de CV por variante (`es`/`en`) (`005_cv_qa_warnings.sql`) visibles en *Explorar* y *Kanban*.
 
-### Fixed
-- Silent UI refresh without scroll jumps or losing the selected offer, immediate visibility/auto-selection of manual offers, and international phone formatting in RenderCV.
+### Corregido
+- Refresco silencioso en la UI sin saltos de scroll ni pérdida de la oferta seleccionada, visibilidad/autoselección inmediata de ofertas cargadas manualmente y formato internacional de teléfono en RenderCV.
 
 ## [0.8.0] - 2026-12-29
 
-### Added
-- Self-sufficient Dashboard with bilingual CV generation (`ES`/`EN`/`Ambos`), local `contact.yaml` (`0600`) with social networks, `cert.url`, `TrackProfile.purpose`, \$0 PDF preview, multi-profile live SSE search, custom SVG favicon, and readable 1-page `engineeringresumes` PDF compaction (`>= 9.5pt`).
+### Agregado
+- Dashboard autosuficiente con generación bilingüe de CVs (`ES`/`EN`/`Ambos`), `contact.yaml` local (`0600`) con redes sociales, `cert.url`, `TrackProfile.purpose`, vista previa PDF a costo $0, búsqueda multi-perfil en vivo vía SSE, favicon SVG propio y compactación legible de 1 página en `engineeringresumes` (`>= 9.5pt`).
 
 ## [0.7.0] - 2026-12-28
 
-### Added
-- Multi-user YAML-only architecture (`data/users/<user_id>/`), `003_users.sql`, `published_at`-based cleanup protecting Kanban history, `permanent_rejects`, live SSE ingestion, *"¿Quién sos?"* user selector, and *Mi Carrera* visual editor.
+### Agregado
+- Arquitectura multi-usuario 100% YAML (`data/users/<user_id>/`), `003_users.sql`, limpieza basada en `published_at` protegiendo el historial de Kanban, `permanent_rejects`, ingesta SSE en vivo, selector de usuario *"¿Quién sos?"* y editor visual de *Mi Carrera*.
