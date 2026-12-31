@@ -16,6 +16,11 @@ from app.shared.contracts import (
     TrackProfile,
     WorkMode,
 )
+from app.shared.locations import (
+    expand_location_match_terms,
+    has_remote_location_preset,
+    resolve_location_preset,
+)
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _MISSING_LOCATION_TOKENS = frozenset({"", "-", "—", "–", "n/a", "none"})
@@ -114,9 +119,22 @@ def _evaluate_location(
         return True, 0.0
     if is_remote:
         return True, 1.0
+    if has_remote_location_preset(track.locations):
+        remote_terms = [
+            term
+            for raw_loc in track.locations
+            if (preset := resolve_location_preset(raw_loc)) is not None and preset.is_remote
+            for term in preset.synonyms
+        ]
+        if any(
+            _contains_term(offer_loc_norm, term) or _contains_term(haystack, term)
+            for term in remote_terms
+        ):
+            return True, 1.0
     if location_missing:
         return True, 0.0
-    if any(_contains_term(offer_loc_norm, loc) for loc in track.locations):
+    expanded_terms = expand_location_match_terms(track.locations)
+    if any(_contains_term(offer_loc_norm, term) for term in expanded_terms):
         return True, 1.0
     if cfg.enforce_locations:
         return False, 0.0

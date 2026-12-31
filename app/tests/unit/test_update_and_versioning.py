@@ -650,10 +650,10 @@ def test_run_staging_script_isolates_data_and_copies_safely(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_pyproject_version_is_semver_0_9_0() -> None:
+def test_pyproject_version_is_semver_0_9_1() -> None:
     version = get_project_version(REPO_ROOT / "pyproject.toml")
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"Expected clean SemVer, got {version!r}"
-    assert version == "0.9.0"
+    assert version == "0.9.1"
 
 
 def test_health_endpoint_exposes_project_version(tmp_path: Path) -> None:
@@ -680,5 +680,29 @@ def test_root_changelog_has_non_empty_section_for_current_version() -> None:
     current_version = get_project_version(REPO_ROOT / "pyproject.toml")
     section = extract_changelog_section(changelog_path, current_version)
     assert section, f"CHANGELOG.md is missing section for {current_version}"
-    assert "### Added" in section
-    assert "### Migration Notes" in section
+    assert "### Agregado" in section
+    assert "### Notas de migración" in section
+    assert "### Added" not in section
+    assert "### Migration Notes" not in section
+
+    unreleased = extract_changelog_section(changelog_path, "unreleased")
+    assert "## [Sin publicar]" in unreleased
+
+
+def test_extract_changelog_section_supports_sin_publicar(tmp_path: Path) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "# Registro de cambios\n\n"
+        "## [Sin publicar]\n\n"
+        "### Agregado\n- Cambio pendiente.\n\n"
+        "## [0.9.1] - 2026-12-31\n\n"
+        "### Corregido\n- Ajuste menor.\n",
+        encoding="utf-8",
+    )
+
+    section_en = extract_changelog_section(changelog, "unreleased")
+    section_es = extract_changelog_section(changelog, "sin publicar")
+    assert "## [Sin publicar]" in section_en
+    assert "Cambio pendiente." in section_en
+    assert "Ajuste menor." not in section_en
+    assert section_es == section_en

@@ -24,6 +24,7 @@ from app.backend.api.schemas import (
     JobsListResponse,
     JobSummaryView,
     KanbanApplicationItem,
+    LocationPresetView,
     ManualOfferRequest,
     MasterFactsUpdateRequest,
     PrepareCvResponse,
@@ -87,6 +88,7 @@ from app.shared.contracts import (
     WorkMode,
 )
 from app.shared.db import init_db, write_transaction
+from app.shared.locations import list_location_presets
 
 
 def _parse_dt(raw: str | None) -> datetime | None:
@@ -1557,6 +1559,21 @@ def _available_ingestor_ids(bundle: RuntimeBundle) -> list[str]:
     ]
 
 
+def _location_presets_view() -> list[LocationPresetView]:
+    return [
+        LocationPresetView(
+            id=preset.id,
+            label=preset.label,
+            description=preset.description,
+            is_remote=preset.is_remote,
+            portal_preview={
+                portal: list(values) for portal, values in preset.portal_translations.items()
+            },
+        )
+        for preset in list_location_presets()
+    ]
+
+
 def _track_to_scoring_view(
     track: TrackProfile,
     bundle: RuntimeBundle,
@@ -1579,6 +1596,7 @@ def _track_to_scoring_view(
         preferred_keywords=list(track.preferred_keywords),
         dealbreakers=list(track.dealbreakers),
         locations=list(track.locations),
+        location_presets=_location_presets_view(),
         work_modes=list(track.work_modes),
         salary_expectation=track.salary_expectation,
         availability=track.availability,

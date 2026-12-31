@@ -116,9 +116,13 @@ def test_linkedin_guest_discards_company_and_non_numeric_cards_and_sends_f_tpr()
 
     offers = ingestor.fetch()
 
-    assert len(requested_urls) == 1
-    qs = parse_qs(urlsplit(requested_urls[0]).query)
-    assert qs.get("f_TPR") == ["r1209600"]
+    assert len(requested_urls) == 2
+    parsed_qs = [parse_qs(urlsplit(url).query) for url in requested_urls]
+    assert [qs.get("location") for qs in parsed_qs] == [
+        ["Buenos Aires, Argentina"],
+        ["Greater Buenos Aires, Argentina"],
+    ]
+    assert all(qs.get("f_TPR") == ["r1209600"] for qs in parsed_qs)
 
     assert len(offers) == 1
     assert offers[0].external_id == "linkedin-1234567890"

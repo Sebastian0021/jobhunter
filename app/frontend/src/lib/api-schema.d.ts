@@ -1297,6 +1297,24 @@ export interface components {
             /** Weight */
             weight: number;
         };
+        /** LocationPresetView */
+        LocationPresetView: {
+            /** Description */
+            description: string;
+            /** Id */
+            id: string;
+            /**
+             * Is Remote
+             * @default false
+             */
+            is_remote: boolean;
+            /** Label */
+            label: string;
+            /** Portal Preview */
+            portal_preview: {
+                [key: string]: string[];
+            };
+        };
         /** ManualOfferRequest */
         ManualOfferRequest: {
             /** Company */
@@ -1641,6 +1659,8 @@ export interface components {
              */
             is_default: boolean;
             lexical_scoring: components["schemas"]["LexicalScoringConfig"];
+            /** Location Presets */
+            location_presets: components["schemas"]["LocationPresetView"][];
             /** Locations */
             locations: string[];
             /** Preferred Keywords */

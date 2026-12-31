@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import re
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
@@ -18,6 +20,7 @@ from bs4 import BeautifulSoup
 
 from app.backend.ingestors.base import canonicalize_url
 from app.shared.contracts import IngestorConfig, TrackProfile
+from app.shared.locations import PortalName, translate_locations_for_portal
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +246,116 @@ def polite_delay(
     sleep_fn(delay)
 
 
+@dataclass(frozen=True)
+class HtmlFetchResult:
+    """Structured outcome of an HTML GET request with retry/rate-limit metadata."""
+
+    content: bytes | None
+    status_code: int | None
+    attempts: int
+    rate_limited: bool = False
+    error: str | None = None
+
+
+def _parse_retry_after_seconds(raw_header: str | None, max_seconds: float) -> float | None:
+    if raw_header is None:
+        return None
+    cleaned = raw_header.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = float(cleaned)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed < 0.0:
+        return None
+    return min(parsed, max_seconds)
+
+
+def fetch_html_with_status(
+    client: httpx.Client,
+    url: str,
+    *,
+    min_delay: float = 0.0,
+    max_delay: float = 0.0,
+    max_retries: int = 0,
+    retry_backoff_seconds: float = 2.0,
+    max_retry_after_seconds: float = 60.0,
+    retry_statuses: tuple[int, ...] = (429, 503),
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> HtmlFetchResult:
+    """Perform a polite GET request with Retry-After and exponential backoff on transient errors."""
+    polite_delay(min_delay, max_delay, sleep_fn=sleep_fn)
+    retries = max(0, int(max_retries))
+    base_backoff = max(0.0, float(retry_backoff_seconds))
+    max_cap = max(0.0, float(max_retry_after_seconds))
+
+    for attempt in range(retries + 1):
+        try:
+            response = client.get(url)
+            if response.status_code in retry_statuses:
+                if attempt < retries:
+                    retry_after = _parse_retry_after_seconds(
+                        response.headers.get("Retry-After"),
+                        max_cap,
+                    )
+                    if retry_after is not None:
+                        wait = retry_after
+                    else:
+                        jitter = random.uniform(0.0, min(1.0, base_backoff * 0.25))
+                        wait = min(max_cap, base_backoff * (2**attempt) + jitter)
+                    logger.warning(
+                        "HTTP %s fetching %s (attempt %d/%d); retrying in %.2fs",
+                        response.status_code,
+                        url,
+                        attempt + 1,
+                        retries + 1,
+                        wait,
+                    )
+                    sleep_fn(wait)
+                    continue
+                logger.warning(
+                    "HTTP %s fetching %s after %d attempt(s)",
+                    response.status_code,
+                    url,
+                    attempt + 1,
+                )
+                return HtmlFetchResult(
+                    content=None,
+                    status_code=response.status_code,
+                    attempts=attempt + 1,
+                    rate_limited=(response.status_code == 429),
+                    error=f"HTTP {response.status_code}",
+                )
+
+            response.raise_for_status()
+            return HtmlFetchResult(
+                content=response.content,
+                status_code=response.status_code,
+                attempts=attempt + 1,
+            )
+        except httpx.HTTPStatusError as exc:
+            logger.warning("HTTP error fetching %s: %s", url, exc)
+            return HtmlFetchResult(
+                content=None,
+                status_code=exc.response.status_code,
+                attempts=attempt + 1,
+                rate_limited=(exc.response.status_code == 429),
+                error=str(exc),
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("HTTP error fetching %s: %s", url, exc)
+            return HtmlFetchResult(
+                content=None,
+                status_code=None,
+                attempts=attempt + 1,
+                rate_limited=False,
+                error=str(exc),
+            )
+
+    return HtmlFetchResult(content=None, status_code=None, attempts=retries + 1)
+
+
 def fetch_html_content(
     client: httpx.Client,
     url: str,
@@ -252,14 +365,13 @@ def fetch_html_content(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> bytes | None:
     """Perform a polite GET request returning response bytes or None on HTTP errors."""
-    polite_delay(min_delay, max_delay, sleep_fn=sleep_fn)
-    try:
-        response = client.get(url)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("HTTP error fetching %s: %s", url, exc)
-        return None
-    return response.content
+    return fetch_html_with_status(
+        client,
+        url,
+        min_delay=min_delay,
+        max_delay=max_delay,
+        sleep_fn=sleep_fn,
+    ).content
 
 
 def _clean_optional_str(value: Any) -> str | None:
@@ -393,5 +505,72 @@ def resolve_ingestor_query_location_pairs(
         track_location = param_location or (track_locations[0] if track_locations else None)
         for query in _track_queries(track):
             pairs.append((query, track_location))
+
+    return _dedupe_pairs(pairs)
+
+
+def resolve_portal_query_locations(
+    config: IngestorConfig,
+    tracks: Sequence[TrackProfile] = (),
+    *,
+    portal: PortalName,
+    fallback_param_key: str = "location",
+) -> list[tuple[str, str | None]]:
+    """Resolve deduplicated (query, portal_location) pairs translating smart location presets."""
+    raw_fallback = _clean_optional_str(config.params.get(fallback_param_key))
+    if portal == "linkedin_guest":
+        raw_queries = config.params.get("queries")
+        if (
+            isinstance(raw_queries, Sequence)
+            and not isinstance(raw_queries, (str, bytes))
+            and raw_queries
+        ):
+            explicit_pairs = [
+                pair
+                for entry in raw_queries
+                if (pair := _parse_explicit_query_pair(entry, raw_fallback)) is not None
+            ]
+            if explicit_pairs:
+                return _dedupe_pairs(explicit_pairs)
+
+    if portal == "computrabajo":
+        fallback_loc: str | None = (
+            (slugify_search_term(raw_fallback) or None) if raw_fallback else None
+        )
+    else:
+        fallback_loc = raw_fallback
+
+    linked_tracks = iter_linked_enabled_tracks(config, tracks)
+
+    all_track_locations: list[str] = []
+    for track in linked_tracks:
+        all_track_locations.extend(_clean_str_list(track.locations))
+
+    if all_track_locations:
+        translated_shared = translate_locations_for_portal(all_track_locations, portal)
+        search_term_locations: list[str | None] = (
+            list(translated_shared) if translated_shared else [fallback_loc]
+        )
+    else:
+        search_term_locations = [fallback_loc]
+
+    pairs: list[tuple[str, str | None]] = [
+        (term, loc)
+        for term in _clean_str_list(config.params.get("search_terms"))
+        for loc in search_term_locations
+    ]
+
+    for track in linked_tracks:
+        raw_track_locs = _clean_str_list(track.locations)
+        if raw_track_locs:
+            translated_track_locs = translate_locations_for_portal(raw_track_locs, portal)
+            track_locations: list[str | None] = (
+                list(translated_track_locs) if translated_track_locs else [fallback_loc]
+            )
+        else:
+            track_locations = [fallback_loc]
+        for query in _track_queries(track):
+            for loc in track_locations:
+                pairs.append((query, loc))
 
     return _dedupe_pairs(pairs)

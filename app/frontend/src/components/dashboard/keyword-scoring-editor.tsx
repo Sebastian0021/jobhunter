@@ -1,5 +1,9 @@
 import * as React from "react"
+import { cn } from "cn"
 import {
+  CheckIcon,
+  GlobeIcon,
+  MapPinIcon,
   PlusIcon,
   RefreshCwIcon,
   SaveIcon,
@@ -38,7 +42,15 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSeparator,
+  FieldSet,
+} from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -53,6 +65,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { toast } from "@/components/ui/toast"
 import {
+  type LocationPresetView,
   type MasterFacts,
   type TrackScoringConfigView,
   type TrackScoringUpdateRequest,
@@ -79,6 +92,47 @@ const WEIGHT_PRESETS = [
   { label: "Plus +1", value: "1" },
   { label: "Penalizar -3", value: "-3" },
 ]
+
+const PORTAL_PREVIEW_LABELS: Record<string, string> = {
+  computrabajo: "Computrabajo",
+  indeed_cffi: "Indeed",
+  linkedin_guest: "LinkedIn",
+}
+
+const PORTAL_PREVIEW_ORDER = ["computrabajo", "indeed_cffi", "linkedin_guest"]
+
+function formatPortalPreview(
+  preview: Record<string, string[]>
+): Array<{ portalKey: string; portalLabel: string; summary: string }> {
+  const keys = [
+    ...PORTAL_PREVIEW_ORDER.filter((key) => key in preview),
+    ...Object.keys(preview).filter((key) => !PORTAL_PREVIEW_ORDER.includes(key)),
+  ]
+  return keys.map((portalKey) => {
+    const rawValues = preview[portalKey] ?? []
+    const cleaned = rawValues.map((item) => item.trim()).filter((item) => item.length > 0)
+    const summary = cleaned.length === 0 ? "Sin filtro de zona" : cleaned.join(", ")
+    return {
+      portalKey,
+      portalLabel: PORTAL_PREVIEW_LABELS[portalKey] ?? portalKey,
+      summary,
+    }
+  })
+}
+
+function mergeTrackLocations(presetIds: string[], manualLocations: string[]): string[] {
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const raw of [...presetIds, ...manualLocations]) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(trimmed)
+  }
+  return merged
+}
 
 function toDraft(config: TrackScoringConfigView): ScoringDraft {
   const scoring = config.lexical_scoring
@@ -156,6 +210,7 @@ export function KeywordScoringEditor({
   const [loadedTrackKey, setLoadedTrackKey] = React.useState<string | null>(null)
   const [draft, setDraft] = React.useState<ScoringDraft | null>(null)
   const [availableIngestors, setAvailableIngestors] = React.useState<string[]>([])
+  const [locationPresets, setLocationPresets] = React.useState<LocationPresetView[]>([])
   const [loading, setLoading] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [dirty, setDirty] = React.useState(false)
@@ -181,6 +236,7 @@ export function KeywordScoringEditor({
       const config = await fetchUserTrackScoring(uid, id)
       setDraft(toDraft(config))
       setAvailableIngestors(config.available_ingestors ?? [])
+      setLocationPresets(config.location_presets ?? [])
       setLoadedTrackKey(`${uid}:${id}`)
       setDirty(false)
     } catch (err) {
@@ -201,6 +257,7 @@ export function KeywordScoringEditor({
         if (cancelled) return
         setDraft(toDraft(config))
         setAvailableIngestors(config.available_ingestors ?? [])
+        setLocationPresets(config.location_presets ?? [])
         setLoadedTrackKey(`${userId}:${trackId}`)
         setLoadError(null)
         setSaveError(null)
@@ -270,6 +327,50 @@ export function KeywordScoringEditor({
       return diff !== 0 ? diff : termA.localeCompare(termB)
     }
   )
+
+  const presetIdByLower = new Map(
+    locationPresets.map((preset) => [preset.id.toLowerCase(), preset.id])
+  )
+  const activePresetIds = new Set<string>()
+  const manualLocations: string[] = []
+  for (const rawLocation of draft.locations) {
+    const matchedPresetId = presetIdByLower.get(rawLocation.trim().toLowerCase())
+    if (matchedPresetId) {
+      activePresetIds.add(matchedPresetId)
+    } else {
+      manualLocations.push(rawLocation)
+    }
+  }
+
+  const handleToggleLocationPreset = (presetId: string) => {
+    const nextPresetIds = locationPresets
+      .map((preset) => preset.id)
+      .filter((id) => (id === presetId ? !activePresetIds.has(id) : activePresetIds.has(id)))
+    mutateDraft((cur) => ({
+      ...cur,
+      locations: mergeTrackLocations(nextPresetIds, manualLocations),
+    }))
+  }
+
+  const handleChangeManualLocations = (nextManuals: string[]) => {
+    const nextPresetSet = new Set(activePresetIds)
+    const cleanManuals: string[] = []
+    for (const item of nextManuals) {
+      const matchedPresetId = presetIdByLower.get(item.trim().toLowerCase())
+      if (matchedPresetId) {
+        nextPresetSet.add(matchedPresetId)
+      } else {
+        cleanManuals.push(item)
+      }
+    }
+    const orderedPresetIds = locationPresets
+      .map((preset) => preset.id)
+      .filter((id) => nextPresetSet.has(id))
+    mutateDraft((cur) => ({
+      ...cur,
+      locations: mergeTrackLocations(orderedPresetIds, cleanManuals),
+    }))
+  }
 
   const mutateDraft = (updater: (current: ScoringDraft) => ScoringDraft) => {
     setDraft((current) => (current ? updater(current) : current))
@@ -386,6 +487,7 @@ export function KeywordScoringEditor({
       const result = await updateUserTrackScoring(userId, trackId, payload)
       setDraft(toDraft(result.config))
       setAvailableIngestors(result.config.available_ingestors ?? [])
+      setLocationPresets(result.config.location_presets ?? [])
       setDirty(false)
       setLastSaveState({
         key: `${userId}:${trackId}`,
@@ -721,15 +823,104 @@ export function KeywordScoringEditor({
                   onChange={(next) => mutateDraft((cur) => ({ ...cur, dealbreakers: next }))}
                 />
 
+                <FieldSeparator />
+
+                {locationPresets.length > 0 && (
+                  <FieldSet className="gap-2.5">
+                    <FieldLegend variant="label" className="mb-0">
+                      Zonas inteligentes
+                    </FieldLegend>
+                    <FieldDescription>
+                      Cada zona traduce el filtro exacto para cada portal y suma sinónimos al
+                      prefiltro léxico.
+                    </FieldDescription>
+                    <div className="flex flex-col gap-2">
+                      {locationPresets.map((preset) => {
+                        const active = activePresetIds.has(preset.id)
+                        const previewEntries = formatPortalPreview(preset.portal_preview ?? {})
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => handleToggleLocationPreset(preset.id)}
+                            className={cn(
+                              "flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                              active
+                                ? "border-primary bg-primary/8 text-foreground shadow-xs"
+                                : "border-border bg-background text-foreground hover:bg-muted/60"
+                            )}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {preset.is_remote ? (
+                                  <GlobeIcon
+                                    className={cn(
+                                      "size-3.5 shrink-0",
+                                      active ? "text-primary" : "text-muted-foreground"
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <MapPinIcon
+                                    className={cn(
+                                      "size-3.5 shrink-0",
+                                      active ? "text-primary" : "text-muted-foreground"
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="text-sm font-medium leading-snug">
+                                  {preset.label}
+                                </span>
+                              </div>
+                              <span
+                                className={cn(
+                                  "inline-flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors",
+                                  active
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-border bg-background text-transparent"
+                                )}
+                                aria-hidden="true"
+                              >
+                                <CheckIcon className="size-2.5" />
+                              </span>
+                            </div>
+                            <p className="text-xs leading-relaxed text-muted-foreground">
+                              {preset.description}
+                            </p>
+                            {previewEntries.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {previewEntries.map(({ portalKey, portalLabel, summary }) => (
+                                  <Badge
+                                    key={portalKey}
+                                    variant={active ? "secondary" : "outline"}
+                                    className="h-auto max-w-full whitespace-normal py-0.5 text-[11px] font-normal"
+                                  >
+                                    <span className="font-medium">{portalLabel}:</span>{" "}
+                                    <span>{summary}</span>
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </FieldSet>
+                )}
+
                 <ChipListEditor
                   id="locations-input"
-                  label="Ubicaciones preferidas"
-                  description="Si una oferta coincide o es remota, suma bonus de ubicación."
-                  placeholder="ej. Remoto"
-                  values={draft.locations}
+                  label="Ubicaciones manuales adicionales"
+                  description="Opcional: agregá ciudades, provincias o etiquetas libres aparte de las zonas inteligentes."
+                  placeholder="ej. Córdoba, Rosario"
+                  values={manualLocations}
                   variant="outline"
-                  onChange={(next) => mutateDraft((cur) => ({ ...cur, locations: next }))}
+                  onChange={handleChangeManualLocations}
                 />
+
+                <FieldSeparator />
 
                 <Field>
                   <FieldLabel>Exigir ubicación coincidente</FieldLabel>
@@ -829,6 +1020,21 @@ export function KeywordScoringEditor({
                 </div>
               </FieldGroup>
             </CardContent>
+            {dirty && (
+              <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t">
+                <span className="text-xs text-muted-foreground">
+                  Tenés cambios sin guardar en este perfil.
+                </span>
+                <Button type="button" size="sm" disabled={saving} onClick={() => void handleSave()}>
+                  {saving ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <SaveIcon data-icon="inline-start" />
+                  )}
+                  Guardar y recalcular ofertas
+                </Button>
+              </CardFooter>
+            )}
           </Card>
         </div>
       </div>

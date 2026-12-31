@@ -233,6 +233,14 @@ class ApplicationUpdateRequest(ApiModel):
     form_answers: dict[str, str] | None = None
 
 
+class LocationPresetView(ApiModel):
+    id: str
+    label: str
+    description: str
+    is_remote: bool = False
+    portal_preview: dict[str, list[str]] = Field(default_factory=dict)
+
+
 class TrackScoringConfigView(ApiModel):
     track_id: TrackSlug
     display_name: str
@@ -251,6 +259,7 @@ class TrackScoringConfigView(ApiModel):
     preferred_keywords: list[str] = Field(default_factory=list)
     dealbreakers: list[str] = Field(default_factory=list)
     locations: list[str] = Field(default_factory=list)
+    location_presets: list[LocationPresetView] = Field(default_factory=list)
     work_modes: list[WorkMode] = Field(default_factory=list)
     salary_expectation: SalaryExpectation = Field(default_factory=SalaryExpectation)
     availability: str = ""

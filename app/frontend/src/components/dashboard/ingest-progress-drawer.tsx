@@ -1,4 +1,5 @@
 import * as React from "react"
+import { cn } from "cn"
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -205,6 +206,22 @@ function readNumberMetric(metrics: Record<string, unknown> | null, key: string):
   return typeof val === "number" && Number.isFinite(val) ? val : null
 }
 
+function readEventWarning(evt: IngestProgressEventView): string | null {
+  if (evt.stage !== "ingestor_done") return null
+  const raw = evt.metrics?.warning
+  if (typeof raw !== "string") return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function readEventPortalError(evt: IngestProgressEventView): string | null {
+  if (evt.stage !== "ingestor_done") return null
+  if (evt.metrics?.status !== "error") return null
+  const raw = evt.metrics?.error
+  if (typeof raw === "string" && raw.trim().length > 0) return raw.trim()
+  return evt.message
+}
+
 export function useLiveIngest({
   userId,
   onCompleted,
@@ -218,6 +235,7 @@ export function useLiveIngest({
   const reconnectTimerRef = React.useRef<number | null>(null)
   const reconnectAttemptsRef = React.useRef(0)
   const seenKeysRef = React.useRef<Set<string>>(new Set())
+  const partialWarningsRef = React.useRef<string[]>([])
   const completedNotifiedRef = React.useRef(false)
   const onCompletedRef = React.useRef(onCompleted)
 
@@ -266,6 +284,10 @@ export function useLiveIngest({
           const isNew = !seenKeysRef.current.has(key)
           if (isNew) {
             seenKeysRef.current.add(key)
+            const warningText = readEventWarning(parsed)
+            if (warningText) {
+              partialWarningsRef.current.push(warningText)
+            }
           }
 
           const nextProgress = computeProgress(parsed)
@@ -286,14 +308,30 @@ export function useLiveIngest({
               completedNotifiedRef.current = true
               const totalNew = readNumberMetric(metrics, "total_new")
               const totalFetched = readNumberMetric(metrics, "total_fetched")
-              toast.add({
-                title: "Búsqueda completada",
-                description:
-                  totalFetched !== null && totalNew !== null
-                    ? `${totalFetched} ofertas leídas · ${totalNew} nuevas incorporadas.`
-                    : parsed.message,
-                type: "success",
-              })
+              const warningCount = partialWarningsRef.current.length
+              if (warningCount > 0) {
+                const warningSuffix =
+                  warningCount === 1
+                    ? "1 portal con aviso de límite."
+                    : `${warningCount} portales con avisos de límite.`
+                toast.add({
+                  title: "Búsqueda completada con avisos",
+                  description:
+                    totalFetched !== null && totalNew !== null
+                      ? `${totalFetched} ofertas leídas, ${totalNew} nuevas. ${warningSuffix}`
+                      : `${parsed.message} ${warningSuffix}`,
+                  type: "warning",
+                })
+              } else {
+                toast.add({
+                  title: "Búsqueda completada",
+                  description:
+                    totalFetched !== null && totalNew !== null
+                      ? `${totalFetched} ofertas leídas, ${totalNew} nuevas incorporadas.`
+                      : parsed.message,
+                  type: "success",
+                })
+              }
               void onCompletedRef.current()
             }
             return
@@ -426,6 +464,7 @@ export function useLiveIngest({
   React.useEffect(() => {
     closeStreamResources()
     seenKeysRef.current.clear()
+    partialWarningsRef.current = []
     completedNotifiedRef.current = false
     reconnectAttemptsRef.current = 0
 
@@ -488,6 +527,7 @@ export function useLiveIngest({
           recalculate_after: true,
         })
         seenKeysRef.current.clear()
+        partialWarningsRef.current = []
         completedNotifiedRef.current = false
         reconnectAttemptsRef.current = 0
         updateForUser(userId, () => ({
@@ -506,6 +546,7 @@ export function useLiveIngest({
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           seenKeysRef.current.clear()
+          partialWarningsRef.current = []
           completedNotifiedRef.current = false
           reconnectAttemptsRef.current = 0
           updateForUser(userId, () => ({
@@ -592,6 +633,21 @@ export function IngestProgressDrawer({ controller }: IngestProgressDrawerProps) 
   const removedCount = readNumberMetric(controller.summaryMetrics, "removed_matches")
   const protectedCount = readNumberMetric(controller.summaryMetrics, "protected_kept")
 
+  const partialWarnings: Array<{ ingestorId: string; message: string }> = []
+  const portalErrors: Array<{ ingestorId: string; message: string }> = []
+  for (const evt of controller.events) {
+    const warning = readEventWarning(evt)
+    if (warning) {
+      partialWarnings.push({ ingestorId: evt.ingestor_id ?? "portal", message: warning })
+    }
+    const portalError = readEventPortalError(evt)
+    if (portalError) {
+      portalErrors.push({ ingestorId: evt.ingestor_id ?? "portal", message: portalError })
+    }
+  }
+  const hasPartialWarnings = partialWarnings.length > 0
+  const hasPortalErrors = portalErrors.length > 0
+
   const statusBadgeVariant =
     controller.status === "error"
       ? "destructive"
@@ -606,6 +662,11 @@ export function IngestProgressDrawer({ controller }: IngestProgressDrawerProps) 
           <div className="flex min-w-0 items-center gap-2.5">
             {controller.status === "running" || controller.starting ? (
               <Spinner className="text-primary" />
+            ) : controller.status === "completed" && hasPartialWarnings ? (
+              <AlertTriangleIcon
+                className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                aria-hidden="true"
+              />
             ) : controller.status === "completed" ? (
               <CheckCircle2Icon className="size-4 shrink-0 text-primary" aria-hidden="true" />
             ) : (
@@ -622,6 +683,25 @@ export function IngestProgressDrawer({ controller }: IngestProgressDrawerProps) 
                 <Badge variant={statusBadgeVariant} className="font-mono">
                   {controller.progress}%
                 </Badge>
+                {hasPartialWarnings && (
+                  <Badge
+                    variant="outline"
+                    className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                  >
+                    <AlertTriangleIcon data-icon="inline-start" />
+                    {partialWarnings.length === 1
+                      ? "1 aviso"
+                      : `${partialWarnings.length} avisos`}
+                  </Badge>
+                )}
+                {hasPortalErrors && controller.status !== "error" && (
+                  <Badge variant="destructive">
+                    <AlertTriangleIcon data-icon="inline-start" />
+                    {portalErrors.length === 1
+                      ? "1 portal con error"
+                      : `${portalErrors.length} portales con error`}
+                  </Badge>
+                )}
                 {controller.reconnecting && (
                   <Badge variant="outline">
                     <RadioIcon data-icon="inline-start" />
@@ -699,6 +779,44 @@ export function IngestProgressDrawer({ controller }: IngestProgressDrawerProps) 
         )}
       </CardHeader>
 
+      {hasPartialWarnings && (
+        <CardContent className="pt-0 pb-3">
+          <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+            <AlertTriangleIcon className="text-amber-600 dark:text-amber-400" />
+            <AlertTitle>Avisos parciales de límite de consultas</AlertTitle>
+            <AlertDescription className="text-amber-900/90 dark:text-amber-200/90">
+              <ul className="flex flex-col gap-1">
+                {partialWarnings.map((item, idx) => (
+                  <li key={`${item.ingestorId}-${idx}`}>
+                    <span className="font-mono font-medium">{item.ingestorId}:</span>{" "}
+                    {item.message}
+                  </li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+      )}
+
+      {hasPortalErrors && !controller.errorMessage && (
+        <CardContent className="pt-0 pb-3">
+          <Alert variant="destructive">
+            <AlertTriangleIcon />
+            <AlertTitle>Portales con error durante la búsqueda</AlertTitle>
+            <AlertDescription>
+              <ul className="flex flex-col gap-1">
+                {portalErrors.map((item, idx) => (
+                  <li key={`${item.ingestorId}-${idx}`}>
+                    <span className="font-mono font-medium">{item.ingestorId}:</span>{" "}
+                    {item.message}
+                  </li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+      )}
+
       {controller.errorMessage && (
         <CardContent className="pt-0 pb-3">
           <Alert variant="destructive">
@@ -724,24 +842,48 @@ export function IngestProgressDrawer({ controller }: IngestProgressDrawerProps) 
                 </span>
               ) : (
                 controller.events.map((evt, index) => {
-                  const badgeVariant =
-                    evt.stage === "error"
-                      ? "destructive"
-                      : evt.stage === "done"
-                        ? "default"
-                        : "secondary"
+                  const isErrorRow =
+                    evt.stage === "error" ||
+                    (evt.stage === "ingestor_done" && evt.metrics?.status === "error")
+                  const isWarningRow = !isErrorRow && Boolean(readEventWarning(evt))
+                  const badgeVariant = isErrorRow
+                    ? "destructive"
+                    : evt.stage === "done"
+                      ? "default"
+                      : "secondary"
                   return (
                     <div
                       key={`${eventKey(evt)}-${index}`}
-                      className="flex flex-wrap items-baseline gap-2 border-b border-border/50 pb-1 last:border-b-0 last:pb-0"
+                      className={cn(
+                        "flex flex-wrap items-baseline gap-2 border-b border-border/50 pb-1 last:border-b-0 last:pb-0",
+                        isErrorRow && "rounded-md bg-destructive/10 px-2 py-1",
+                        isWarningRow && "rounded-md bg-amber-500/10 px-2 py-1"
+                      )}
                     >
                       <span className="shrink-0 text-muted-foreground">
                         {formatTime(evt.timestamp)}
                       </span>
-                      <Badge variant={badgeVariant} className="font-mono">
-                        {STAGE_BADGE_LABELS[evt.stage]}
-                      </Badge>
-                      <span className="min-w-0 flex-1 text-foreground">{evt.message}</span>
+                      {isWarningRow ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/15 font-mono text-amber-800 dark:text-amber-300"
+                        >
+                          Aviso
+                        </Badge>
+                      ) : (
+                        <Badge variant={badgeVariant} className="font-mono">
+                          {isErrorRow ? "Error" : STAGE_BADGE_LABELS[evt.stage]}
+                        </Badge>
+                      )}
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 text-foreground",
+                          isWarningRow && "text-amber-900 dark:text-amber-200",
+                          isErrorRow && "text-destructive"
+                        )}
+                      >
+                        {evt.message}
+                      </span>
                     </div>
                   )
                 })
