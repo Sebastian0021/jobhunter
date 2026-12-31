@@ -4,6 +4,7 @@ import {
   AwardIcon,
   BookOpenIcon,
   BriefcaseIcon,
+  CompassIcon,
   FolderGit2Icon,
   GlobeIcon,
   GraduationCapIcon,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react"
 
 import { ContactProfileCard } from "@/components/dashboard/contact-profile-card"
+import { TrackColorDot } from "@/components/dashboard/offer-badges"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -39,6 +41,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { toast } from "@/components/ui/toast"
 import {
   ApiError,
@@ -52,10 +55,20 @@ import {
   type ProjectEntryInput,
   type SkillGroupInput,
   type SummaryFactInput,
+  type TrackSummary,
   type UserSummary,
   fetchUserMasterFacts,
   updateUserMasterFacts,
 } from "@/lib/api"
+import {
+  type CareerScopeEntryRef,
+  collectMasterFactsTags,
+  countTrackScopeSummary,
+  evaluateEntryForTrack,
+  getTracksIncludingEntry,
+} from "@/lib/career-scope"
+import { resolveTrackColor } from "@/lib/format"
+import { cn } from "@/lib/utils"
 
 type CareerSectionKey =
   | "all"
@@ -69,6 +82,8 @@ type CareerSectionKey =
 
 interface CareerBankEditorProps {
   user: UserSummary
+  tracks: TrackSummary[]
+  onMasterFactsSaved?: (facts: MasterFacts) => void
 }
 
 interface CareerDraft {
@@ -173,43 +188,7 @@ function toDraft(facts: MasterFacts): CareerDraft {
 }
 
 const ALL_TAGS_VALUE = "__all__"
-
-interface TagFilterOption {
-  key: string
-  label: string
-  count: number
-}
-
-function collectUniqueTags(draft: CareerDraft): TagFilterOption[] {
-  const counts = new Map<string, TagFilterOption>()
-  const collections: Array<Array<{ tags?: string[] }>> = [
-    draft.summary_facts,
-    draft.experience,
-    draft.projects,
-    draft.education,
-    draft.certifications,
-    draft.skills,
-  ]
-  for (const items of collections) {
-    for (const item of items) {
-      const seenInItem = new Set<string>()
-      for (const rawTag of item.tags ?? []) {
-        const label = rawTag.trim()
-        if (!label) continue
-        const key = label.toLowerCase()
-        if (seenInItem.has(key)) continue
-        seenInItem.add(key)
-        const existing = counts.get(key)
-        if (existing) {
-          existing.count += 1
-        } else {
-          counts.set(key, { key, label, count: 1 })
-        }
-      }
-    }
-  }
-  return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, "es"))
-}
+const ALL_TRACKS_VALUE = "__all__"
 
 function filterIndexedByTag<T extends { tags?: string[] }>(
   items: T[],
@@ -219,6 +198,99 @@ function filterIndexedByTag<T extends { tags?: string[] }>(
   if (activeTag === ALL_TAGS_VALUE) return indexed
   return indexed.filter(({ item }) =>
     (item.tags ?? []).some((tag) => tag.trim().toLowerCase() === activeTag)
+  )
+}
+
+function getBlockScopeClasses(
+  entry: CareerScopeEntryRef,
+  selectedTrack: TrackSummary | null,
+  gapClass: "gap-3" | "gap-4" = "gap-3"
+): string {
+  if (!selectedTrack) {
+    return cn("flex flex-col rounded-lg border p-4 transition-colors", gapClass)
+  }
+  const status = evaluateEntryForTrack(entry, selectedTrack)
+  if (status === "included") {
+    const color = resolveTrackColor(selectedTrack.track_id, selectedTrack.color)
+    return cn(
+      "flex flex-col rounded-lg border bg-card p-4 shadow-2xs transition-colors",
+      gapClass,
+      color.borderClass
+    )
+  }
+  return cn(
+    "flex flex-col rounded-lg border border-dashed bg-muted/25 p-4 opacity-60 transition-colors",
+    gapClass
+  )
+}
+
+function TrackInclusionPills({
+  entry,
+  tracks,
+  selectedTrack,
+}: {
+  entry: CareerScopeEntryRef
+  tracks: TrackSummary[]
+  selectedTrack: TrackSummary | null
+}) {
+  if (tracks.length === 0) return null
+
+  const includedTracks = getTracksIncludingEntry(entry, tracks)
+  const selectedStatus = selectedTrack ? evaluateEntryForTrack(entry, selectedTrack) : null
+  const tooltipText =
+    includedTracks.length > 0
+      ? `Incluido en: ${includedTracks.map((t) => t.display_name).join(", ")}`
+      : "No incluido en ningún perfil"
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {selectedTrack && selectedStatus === "excluded_manual" && (
+        <Badge variant="secondary" className="text-[11px]">
+          Excluido manualmente en {selectedTrack.display_name}
+        </Badge>
+      )}
+      {selectedTrack && selectedStatus === "excluded_by_tags" && (
+        <Badge variant="outline" className="text-[11px] text-muted-foreground">
+          Fuera por etiquetas en {selectedTrack.display_name}
+        </Badge>
+      )}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <div
+              title={tooltipText}
+              className="flex flex-wrap items-center gap-1"
+            />
+          }
+        >
+          {includedTracks.length === 0 ? (
+            <Badge variant="outline" className="text-[11px] text-muted-foreground">
+              Sin perfil
+            </Badge>
+          ) : (
+            includedTracks.map((track) => {
+              const style = resolveTrackColor(track.track_id, track.color)
+              const isFocused = selectedTrack?.track_id === track.track_id
+              return (
+                <Badge
+                  key={track.track_id}
+                  variant="outline"
+                  className={cn(
+                    "gap-1.5 text-[11px]",
+                    style.badgeClass,
+                    isFocused && "ring-1 ring-current/40"
+                  )}
+                >
+                  <TrackColorDot trackId={track.track_id} color={track.color} />
+                  {track.display_name}
+                </Badge>
+              )
+            })
+          )}
+        </TooltipTrigger>
+        <TooltipContent>{tooltipText}</TooltipContent>
+      </Tooltip>
+    </div>
   )
 }
 
@@ -445,28 +517,41 @@ function HighlightsEditor({
 function EvidenceHeader({
   evidenceId,
   fallbackTitle,
+  entry,
+  tracks,
+  selectedTrack,
   onRemove,
   removeLabel = "Eliminar",
 }: {
   evidenceId?: string | null
   fallbackTitle: string
+  entry: CareerScopeEntryRef
+  tracks: TrackSummary[]
+  selectedTrack: TrackSummary | null
   onRemove: () => void
   removeLabel?: string
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-semibold">{fallbackTitle}</span>
-        <Badge variant="outline" className="font-mono text-xs">
-          {evidenceId ? evidenceId : "Sin guardar"}
-        </Badge>
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-semibold">{fallbackTitle}</span>
+          <Badge variant="outline" className="font-mono text-xs">
+            {evidenceId ? evidenceId : "Sin guardar"}
+          </Badge>
+        </div>
+        <ConfirmRemoveButton label={removeLabel} onConfirm={onRemove} />
       </div>
-      <ConfirmRemoveButton label={removeLabel} onConfirm={onRemove} />
+      <TrackInclusionPills entry={entry} tracks={tracks} selectedTrack={selectedTrack} />
     </div>
   )
 }
 
-export function CareerBankEditor({ user }: CareerBankEditorProps) {
+export function CareerBankEditor({
+  user,
+  tracks,
+  onMasterFactsSaved,
+}: CareerBankEditorProps) {
   const [serverFacts, setServerFacts] = React.useState<MasterFacts | null>(null)
   const [draft, setDraft] = React.useState<CareerDraft | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -475,6 +560,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
   const [saveError, setSaveError] = React.useState<string | null>(null)
   const [activeSection, setActiveSection] = React.useState<CareerSectionKey>("all")
   const [activeTag, setActiveTag] = React.useState<string>(ALL_TAGS_VALUE)
+  const [activeTrackFilter, setActiveTrackFilter] = React.useState<string>(ALL_TRACKS_VALUE)
 
   React.useEffect(() => {
     let cancelled = false
@@ -508,7 +594,31 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
   }, [draft, serverFacts])
 
   const livePiiHit = React.useMemo(() => (draft ? detectClientPii(draft) : null), [draft])
-  const availableTags = React.useMemo(() => (draft ? collectUniqueTags(draft) : []), [draft])
+  const availableTags = React.useMemo(
+    () => (draft ? collectMasterFactsTags(draft) : []),
+    [draft]
+  )
+  const effectiveTrackFilter = React.useMemo(() => {
+    if (activeTrackFilter === ALL_TRACKS_VALUE) return ALL_TRACKS_VALUE
+    return tracks.some((track) => track.track_id === activeTrackFilter)
+      ? activeTrackFilter
+      : ALL_TRACKS_VALUE
+  }, [activeTrackFilter, tracks])
+  const selectedTrack = React.useMemo(
+    () => tracks.find((track) => track.track_id === effectiveTrackFilter) ?? null,
+    [effectiveTrackFilter, tracks]
+  )
+  const trackSummariesById = React.useMemo(() => {
+    if (!draft) return new Map<string, { included: number; total: number }>()
+    const map = new Map<string, { included: number; total: number }>()
+    for (const track of tracks) {
+      map.set(track.track_id, countTrackScopeSummary(draft, track))
+    }
+    return map
+  }, [draft, tracks])
+  const selectedTrackSummary = selectedTrack
+    ? (trackSummariesById.get(selectedTrack.track_id) ?? null)
+    : null
   const effectiveTag = React.useMemo(() => {
     if (activeTag === ALL_TAGS_VALUE) return ALL_TAGS_VALUE
     return availableTags.some((tag) => tag.key === activeTag) ? activeTag : ALL_TAGS_VALUE
@@ -573,6 +683,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
       const saved = await updateUserMasterFacts(user.user_id, payload)
       setServerFacts(saved)
       setDraft(toDraft(saved))
+      onMasterFactsSaved?.(saved)
       toast.add({
         title: "Mi Carrera guardada",
         description: "Tus bloques y códigos de evidencia quedaron actualizados en YAML.",
@@ -734,6 +845,72 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
             </ToggleGroup>
           </div>
 
+          {tracks.length > 0 && (
+            <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CompassIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span className="text-xs font-medium text-foreground">
+                    Resaltar por perfil
+                  </span>
+                  {selectedTrack && selectedTrackSummary && (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "gap-1.5",
+                        resolveTrackColor(selectedTrack.track_id, selectedTrack.color).badgeClass
+                      )}
+                    >
+                      <TrackColorDot
+                        trackId={selectedTrack.track_id}
+                        color={selectedTrack.color}
+                      />
+                      {selectedTrackSummary.included} incluidos ·{" "}
+                      {selectedTrackSummary.total - selectedTrackSummary.included} excluidos
+                    </Badge>
+                  )}
+                </div>
+                {selectedTrack && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setActiveTrackFilter(ALL_TRACKS_VALUE)}
+                  >
+                    Todos los perfiles
+                  </Button>
+                )}
+              </div>
+              <ToggleGroup
+                value={[effectiveTrackFilter]}
+                onValueChange={(next) => {
+                  const picked = next[0]
+                  if (picked) setActiveTrackFilter(picked)
+                }}
+                variant="outline"
+                size="sm"
+                aria-label="Filtrar inclusión por perfil"
+                className="flex flex-wrap"
+              >
+                <ToggleGroupItem value={ALL_TRACKS_VALUE}>Todos los perfiles</ToggleGroupItem>
+                {tracks.map((track) => {
+                  const summary = trackSummariesById.get(track.track_id)
+                  return (
+                    <ToggleGroupItem key={track.track_id} value={track.track_id}>
+                      <TrackColorDot trackId={track.track_id} color={track.color} />
+                      <span>{track.display_name}</span>
+                      {summary && (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {summary.included}/{summary.total}
+                        </span>
+                      )}
+                    </ToggleGroupItem>
+                  )
+                })}
+              </ToggleGroup>
+            </div>
+          )}
+
           {availableTags.length > 0 && (
             <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -835,11 +1012,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               filteredSummary.map(({ item, idx }) => (
                 <div
                   key={`summary-${item.evidence_id || idx}`}
-                  className="flex flex-col gap-3 rounded-lg border p-4"
+                  className={getBlockScopeClasses(item, selectedTrack, "gap-3")}
                 >
                   <EvidenceHeader
                     evidenceId={item.evidence_id}
                     fallbackTitle={`Resumen ${idx + 1}`}
+                    entry={item}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev
@@ -963,7 +1143,7 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               filteredExperience.map(({ item: exp, idx }) => (
                 <div
                   key={`exp-${exp.evidence_id || idx}`}
-                  className="flex flex-col gap-4 rounded-lg border p-4"
+                  className={getBlockScopeClasses(exp, selectedTrack, "gap-4")}
                 >
                   <EvidenceHeader
                     evidenceId={exp.evidence_id}
@@ -972,6 +1152,9 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
                         ? `${exp.role || "Sin rol"} — ${exp.organization || "Sin organización"}`
                         : `Experiencia ${idx + 1}`
                     }
+                    entry={exp}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev
@@ -1198,11 +1381,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               filteredProjects.map(({ item: proj, idx }) => (
                 <div
                   key={`proj-${proj.evidence_id || idx}`}
-                  className="flex flex-col gap-4 rounded-lg border p-4"
+                  className={getBlockScopeClasses(proj, selectedTrack, "gap-4")}
                 >
                   <EvidenceHeader
                     evidenceId={proj.evidence_id}
                     fallbackTitle={proj.name || `Proyecto ${idx + 1}`}
+                    entry={proj}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev
@@ -1381,11 +1567,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               filteredEducation.map(({ item: edu, idx }) => (
                 <div
                   key={`edu-${edu.evidence_id || idx}`}
-                  className="flex flex-col gap-3 rounded-lg border p-4"
+                  className={getBlockScopeClasses(edu, selectedTrack, "gap-3")}
                 >
                   <EvidenceHeader
                     evidenceId={edu.evidence_id}
                     fallbackTitle={edu.degree || edu.institution || `Estudio ${idx + 1}`}
+                    entry={edu}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev
@@ -1591,11 +1780,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               filteredCertifications.map(({ item: cert, idx }) => (
                 <div
                   key={`cert-${cert.evidence_id || idx}`}
-                  className="flex flex-col gap-3 rounded-lg border p-4"
+                  className={getBlockScopeClasses(cert, selectedTrack, "gap-3")}
                 >
                   <EvidenceHeader
                     evidenceId={cert.evidence_id}
                     fallbackTitle={cert.name || `Certificación ${idx + 1}`}
+                    entry={cert}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev
@@ -1773,11 +1965,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               filteredSkills.map(({ item: group, idx }) => (
                 <div
                   key={`skill-${group.evidence_id || idx}`}
-                  className="flex flex-col gap-3 rounded-lg border p-4"
+                  className={getBlockScopeClasses(group, selectedTrack, "gap-3")}
                 >
                   <EvidenceHeader
                     evidenceId={group.evidence_id}
                     fallbackTitle={group.category || `Categoría ${idx + 1}`}
+                    entry={group}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev
@@ -1902,11 +2097,14 @@ export function CareerBankEditor({ user }: CareerBankEditorProps) {
               draft.languages.map((lang, idx) => (
                 <div
                   key={`lang-${lang.evidence_id || idx}`}
-                  className="flex flex-col gap-3 rounded-lg border p-4"
+                  className={getBlockScopeClasses(lang, selectedTrack, "gap-3")}
                 >
                   <EvidenceHeader
                     evidenceId={lang.evidence_id}
                     fallbackTitle={lang.language || `Idioma ${idx + 1}`}
+                    entry={lang}
+                    tracks={tracks}
+                    selectedTrack={selectedTrack}
                     onRemove={() =>
                       setDraft((prev) =>
                         prev

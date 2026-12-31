@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 
 import { ChipListEditor } from "@/components/dashboard/chip-list-editor"
+import { TrackColorDot } from "@/components/dashboard/offer-badges"
 import {
   ExperienceAndTtlCard,
   type SaveRecalcSummary,
@@ -52,6 +53,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { toast } from "@/components/ui/toast"
 import {
+  type MasterFacts,
   type TrackScoringConfigView,
   type TrackScoringUpdateRequest,
   type TrackSummary,
@@ -64,6 +66,8 @@ import { formatSignedWeight, weightBadgeVariant } from "@/lib/format"
 interface KeywordScoringEditorProps {
   user: UserSummary
   activeTrack: TrackSummary | null
+  masterFacts: MasterFacts | null
+  masterFactsLoading: boolean
   onSaved: () => Promise<void>
   onUserUpdated: (updated: UserSummary) => void
 }
@@ -83,6 +87,7 @@ function toDraft(config: TrackScoringConfigView): ScoringDraft {
   const answers = config.form_answers
   return {
     display_name: config.display_name,
+    color: config.color ?? null,
     purpose: config.purpose ?? "",
     enabled: config.enabled,
     is_default: config.is_default,
@@ -108,6 +113,7 @@ function toDraft(config: TrackScoringConfigView): ScoringDraft {
       default_language: cv?.default_language ?? "es",
       underline_links: cv?.underline_links ?? true,
       evidence_tags: [...(cv?.evidence_tags ?? [])],
+      excluded_evidence_ids: [...(cv?.excluded_evidence_ids ?? [])],
     },
     ingestors: [...(config.ingestors ?? [])],
     search_queries: [...(config.search_queries ?? [])],
@@ -141,6 +147,8 @@ function toDraft(config: TrackScoringConfigView): ScoringDraft {
 export function KeywordScoringEditor({
   user,
   activeTrack,
+  masterFacts,
+  masterFactsLoading,
   onSaved,
   onUserUpdated,
 }: KeywordScoringEditorProps) {
@@ -355,6 +363,16 @@ export function KeywordScoringEditor({
         display_name: cleanDisplayName,
         purpose: draft.purpose.trim(),
         availability: draft.availability.trim(),
+        cv_settings: {
+          ...draft.cv_settings,
+          excluded_evidence_ids: Array.from(
+            new Set(
+              draft.cv_settings.excluded_evidence_ids
+                .map((id) => id.trim())
+                .filter(Boolean)
+            )
+          ),
+        },
         salary_expectation: {
           ...draft.salary_expectation,
           currency: draft.salary_expectation.currency.trim().toUpperCase(),
@@ -395,7 +413,12 @@ export function KeywordScoringEditor({
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-heading text-lg font-semibold text-foreground">
+          <h2 className="flex items-center gap-2 font-heading text-lg font-semibold text-foreground">
+            <TrackColorDot
+              trackId={activeTrack.track_id}
+              color={draft.color}
+              className="size-2.5"
+            />
             Filtros y Pesos — {activeTrack.display_name}
           </h2>
           <Badge variant={dirty ? "default" : "secondary"} className="font-mono">
@@ -451,6 +474,8 @@ export function KeywordScoringEditor({
           activeTrack={activeTrack}
           draft={draft}
           dirty={dirty}
+          masterFacts={masterFacts}
+          masterFactsLoading={masterFactsLoading}
           onMutateDraft={mutateDraft}
         />
       )}

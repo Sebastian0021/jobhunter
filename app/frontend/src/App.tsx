@@ -43,6 +43,7 @@ import {
   type JobDetailResponse,
   type JobListItem,
   type KanbanApplicationItem,
+  type MasterFacts,
   type ScraperHealthResponse,
   type TrackSummary,
   type UserSummary,
@@ -50,6 +51,7 @@ import {
   fetchUserApplications,
   fetchUserJobDetail,
   fetchUserJobs,
+  fetchUserMasterFacts,
   fetchUserTracks,
   fetchUsers,
 } from "@/lib/api"
@@ -102,6 +104,10 @@ export function App() {
   const [tracks, setTracks] = React.useState<TrackSummary[]>([])
   const [selectedTrackId, setSelectedTrackId] = React.useState<string | null>(null)
   const [health, setHealth] = React.useState<ScraperHealthResponse | null>(null)
+  const [masterFactsState, setMasterFactsState] = React.useState<{
+    userId: string | null
+    data: MasterFacts | null
+  }>({ userId: null, data: null })
 
   const [jobs, setJobs] = React.useState<JobListItem[]>([])
   const [jobsTotal, setJobsTotal] = React.useState(0)
@@ -201,11 +207,16 @@ export function App() {
   React.useEffect(() => {
     if (!activeUserId || showUserPicker) return
     let cancelled = false
-    Promise.all([fetchUserTracks(activeUserId), fetchScraperHealth()])
-      .then(([trackList, scraperHealth]) => {
+    Promise.all([
+      fetchUserTracks(activeUserId),
+      fetchScraperHealth(),
+      fetchUserMasterFacts(activeUserId).catch(() => null),
+    ])
+      .then(([trackList, scraperHealth, facts]) => {
         if (cancelled) return
         setTracks(trackList)
         setHealth(scraperHealth)
+        setMasterFactsState({ userId: activeUserId, data: facts })
         setLoadError(null)
         setSelectedTrackId((current) => {
           if (current && trackList.some((t) => t.track_id === current)) {
@@ -220,7 +231,9 @@ export function App() {
         setLoadError(err instanceof Error ? err.message : "No se pudo conectar con la API.")
       })
       .finally(() => {
-        if (!cancelled) setBootLoading(false)
+        if (!cancelled) {
+          setBootLoading(false)
+        }
       })
     return () => {
       cancelled = true
@@ -337,6 +350,7 @@ export function App() {
     setShowUserPicker(false)
     setBootLoading(true)
     setSelectedTrackId(null)
+    setMasterFactsState({ userId: null, data: null })
     setSelectedJobId(null)
     setDetailState({ key: null, data: null })
     setStatusFilter("pending")
@@ -453,6 +467,9 @@ export function App() {
   const detailLoading = activeDetailKey !== null && detailState.key !== activeDetailKey
   const visibleDetail =
     activeDetailKey !== null && detailState.key === activeDetailKey ? detailState.data : null
+  const activeMasterFacts =
+    masterFactsState.userId === activeUser.user_id ? masterFactsState.data : null
+  const activeMasterFactsLoading = masterFactsState.userId !== activeUser.user_id
 
   return (
     <Toaster>
@@ -532,34 +549,36 @@ export function App() {
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <TabsList>
-                  <TabsTrigger value="offers">
-                    <BriefcaseIcon />
-                    Explorar ofertas
-                    <Badge variant="secondary" className="font-mono">
-                      {visibleJobsTotal}
-                    </Badge>
-                  </TabsTrigger>
-                  <TabsTrigger value="kanban">
-                    <KanbanSquareIcon />
-                    Tablero Kanban
-                    <Badge variant="secondary" className="font-mono">
-                      {applications.length}
-                    </Badge>
-                  </TabsTrigger>
-                  <TabsTrigger value="scoring">
-                    <SlidersHorizontalIcon />
-                    Filtros y Pesos
-                  </TabsTrigger>
-                  <TabsTrigger value="career">
-                    <GraduationCapIcon />
-                    Mi Carrera
-                  </TabsTrigger>
-                  <TabsTrigger value="scrapers">
-                    <ActivityIcon />
-                    Conectores
-                  </TabsTrigger>
-                </TabsList>
+                <div className="max-w-full overflow-x-auto">
+                  <TabsList>
+                    <TabsTrigger value="offers">
+                      <BriefcaseIcon />
+                      Explorar ofertas
+                      <Badge variant="secondary" className="font-mono">
+                        {visibleJobsTotal}
+                      </Badge>
+                    </TabsTrigger>
+                    <TabsTrigger value="kanban">
+                      <KanbanSquareIcon />
+                      Tablero Kanban
+                      <Badge variant="secondary" className="font-mono">
+                        {applications.length}
+                      </Badge>
+                    </TabsTrigger>
+                    <TabsTrigger value="scoring">
+                      <SlidersHorizontalIcon />
+                      Filtros y Pesos
+                    </TabsTrigger>
+                    <TabsTrigger value="career">
+                      <GraduationCapIcon />
+                      Mi Carrera
+                    </TabsTrigger>
+                    <TabsTrigger value="scrapers">
+                      <ActivityIcon />
+                      Conectores
+                    </TabsTrigger>
+                  </TabsList>
+                </div>
 
                 {activeTrack && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -649,13 +668,22 @@ export function App() {
                 <KeywordScoringEditor
                   user={activeUser}
                   activeTrack={activeTrack}
+                  masterFacts={activeMasterFacts}
+                  masterFactsLoading={bootLoading || activeMasterFactsLoading}
                   onSaved={triggerRefresh}
                   onUserUpdated={handleUserUpdated}
                 />
               </TabsContent>
 
               <TabsContent value="career" className="pt-2">
-                <CareerBankEditor key={activeUser.user_id} user={activeUser} />
+                <CareerBankEditor
+                  key={activeUser.user_id}
+                  user={activeUser}
+                  tracks={tracks}
+                  onMasterFactsSaved={(saved) =>
+                    setMasterFactsState({ userId: activeUser.user_id, data: saved })
+                  }
+                />
               </TabsContent>
 
               <TabsContent value="scrapers" className="pt-2">

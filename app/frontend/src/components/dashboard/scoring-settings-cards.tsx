@@ -40,6 +40,7 @@ import {
   type CleanupResponse,
   type CvLanguageOption,
   type SalaryPeriod,
+  type TrackColorKey,
   type TrackScoringConfigView,
   type TrackSummary,
   type UserSummary,
@@ -52,6 +53,7 @@ export type ExperienceLevelValue = TrackScoringConfigView["experience_level"]
 
 export interface ScoringDraft {
   display_name: string
+  color: TrackColorKey | null
   purpose: string
   enabled: boolean
   is_default: boolean
@@ -77,6 +79,7 @@ export interface ScoringDraft {
     default_language: CvLanguageOption
     underline_links: boolean
     evidence_tags: string[]
+    excluded_evidence_ids: string[]
   }
   ingestors: string[]
   search_queries: string[]

@@ -377,8 +377,8 @@ export function OffersWorkbench({
 
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,410px)_1fr]">
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-            <span>
+          <div className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+            <span className="shrink-0 whitespace-nowrap">
               {loading && items.length === 0
                 ? "Cargando ofertas..."
                 : `${total} ${total === 1 ? "oferta" : "ofertas"}`}
