@@ -27,6 +27,7 @@ from app.backend.api.schemas import (
     ManualOfferRequest,
     MasterFactsUpdateRequest,
     PrepareCvResponse,
+    QaViolationView,
     RejectJobResponse,
     ScraperHealthResponse,
     TrackMatchView,
@@ -1107,7 +1108,7 @@ def prepare_cv_for_job_and_track(
     registry: IngestorRegistry | None = None,
     url_prefix: str = "/api",
 ) -> PrepareCvResponse:
-    """Run 1-click Hermes tailoring + fail-closed QA gate + offline RenderCV PDF generation."""
+    """Run 1-click Hermes tailoring + non-blocking QA warnings + offline RenderCV PDF."""
     if track_id not in bundle.tracks:
         msg = f"Unknown track_id {track_id!r}"
         raise KeyError(msg)
@@ -1146,6 +1147,7 @@ def prepare_cv_for_job_and_track(
         language=language,
         pii=resolved_pii,
         client=client,
+        strict_qa=False,
     )
 
     conn = init_db(bundle.env.jobhunter_db_path)
@@ -1180,6 +1182,10 @@ def prepare_cv_for_job_and_track(
         page_counts=page_counts,
         form_answers=artifact.form_answers,
         evidence_ids_used=artifact.evidence_ids_used,
+        qa_warnings=[
+            QaViolationView(code=w.code, field_path=w.field_path, message=w.message)
+            for w in artifact.qa_warnings
+        ],
     )
 
 

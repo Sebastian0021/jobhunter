@@ -1390,6 +1390,8 @@ export interface components {
             page_counts: {
                 [key: string]: number;
             };
+            /** Qa Warnings */
+            qa_warnings: components["schemas"]["QaViolationView"][];
         };
         /** ProjectEntry */
         ProjectEntry: {

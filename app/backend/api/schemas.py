@@ -219,6 +219,7 @@ class PrepareCvResponse(ApiModel):
     page_counts: dict[str, int] = Field(default_factory=dict)
     form_answers: dict[str, str] = Field(default_factory=dict)
     evidence_ids_used: list[str] = Field(default_factory=list)
+    qa_warnings: list[QaViolationView] = Field(default_factory=list)
 
 
 class ApplicationUpdateRequest(ApiModel):

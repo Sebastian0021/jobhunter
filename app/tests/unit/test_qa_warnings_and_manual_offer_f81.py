@@ -6,7 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.backend.api.main import create_app
 from app.backend.cv_engine.qa_cv_gate import (
     CvHallucinationError,
     validate_tailored_cv,
@@ -17,8 +19,14 @@ from app.backend.cv_engine.rendercv_runner import (
 )
 from app.backend.ingestors.base import compute_dedup_hash
 from app.backend.llm.hermes_client import HermesClient
-from app.backend.pipeline import run_ingestion_pipeline
-from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle
+from app.backend.pipeline import recalculate_lexical_scores, run_ingestion_pipeline
+from app.hermes.profiles import (
+    save_app_config_yaml,
+    save_master_facts_yaml,
+    save_track_profile_yaml,
+    save_user_profile_yaml,
+)
+from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle, load_user_bundle
 from app.shared.contracts import (
     AppYamlConfig,
     CvSettings,
@@ -27,6 +35,7 @@ from app.shared.contracts import (
     FormAnswers,
     HermesConfig,
     JobOffer,
+    LexicalScoringConfig,
     MasterFacts,
     ProjectEntry,
     SkillGroup,
@@ -39,6 +48,7 @@ from app.shared.contracts import (
     TrackProfile,
     UserProfile,
 )
+from app.shared.db import init_db, write_transaction
 from app.tests.conftest import StaticTestIngestor
 
 SKILL_MD_PATH = Path(__file__).resolve().parents[2] / "skills" / "cv-tailor-rendercv" / "SKILL.md"
@@ -479,3 +489,249 @@ def test_cv_tailor_skill_md_contains_ats_p1_p2_p3_projects_honesty_and_trim_orde
     assert "recorte" in lower
     assert "certificaciones" in lower
     assert "summary" in lower
+
+
+def _build_f81_api_workspace(tmp_path: Path) -> tuple[EnvSettings, str, TrackProfile]:
+    data_dir = tmp_path / "data"
+    users_dir = data_dir / "users"
+    config_path = data_dir / "config.yaml"
+    db_path = data_dir / "jobs.sqlite"
+
+    cfg = AppYamlConfig(
+        app={
+            "timezone": "UTC",
+            "default_currency": "USD",
+            "default_locale": "es",
+            "data_dir": str(data_dir),
+        },
+        hermes=HermesConfig(provider="mock"),
+        ingestors=[],
+    )
+    save_app_config_yaml(cfg.model_dump(mode="json"), config_path)
+
+    user = UserProfile(user_id="dev", display_name="Dev", cv_enabled=True)
+    save_user_profile_yaml(user.model_dump(mode="json"), users_dir, db_path=db_path)
+
+    facts = _make_facts()
+    save_master_facts_yaml(
+        facts.model_dump(mode="json"),
+        users_dir / user.user_id / "master_facts.yaml",
+    )
+
+    track = _make_track().model_copy(
+        update={
+            "required_keywords": ["python", "fastapi"],
+            "lexical_scoring": LexicalScoringConfig(min_score=60.0),
+        }
+    )
+    save_track_profile_yaml(
+        track.model_dump(mode="json"),
+        users_dir / user.user_id / "tracks",
+        db_path=db_path,
+        user_id=user.user_id,
+    )
+
+    env = EnvSettings(
+        _env_file=None,
+        jobhunter_data_dir=data_dir,
+        jobhunter_config_path=config_path,
+        jobhunter_db_path=db_path,
+        llm_provider="mock",
+    )
+    return env, user.user_id, track
+
+
+def test_manual_offer_forces_prefilter_pass_and_survives_lexical_recalculation(
+    tmp_path: Path,
+) -> None:
+    env, user_id, track = _build_f81_api_workspace(tmp_path)
+    client = TestClient(create_app(env))
+
+    # Short description that misses required_keywords ("python", "fastapi") and min_score (60)
+    create_res = client.post(
+        f"/api/users/{user_id}/jobs/manual",
+        json={
+            "title": "Coordinador Operativo",
+            "company": "Empresa Local",
+            "url": "https://example.org/jobs/manual-short-1",
+            "description": "Rol generalista con atención a clientes.",
+            "track_id": track.track_id,
+        },
+    )
+    assert create_res.status_code == 201, create_res.text
+    detail = create_res.json()
+    job_id = detail["job"]["id"]
+    assert len(detail["matches"]) == 1
+    match = detail["matches"][0]
+    assert match["prefilter_passed"] is True
+    assert match["lexical_score"] is not None
+    assert match["lexical_score"] < 60.0
+    assert match["lexical_breakdown"] is not None
+
+    # Immediately visible in GET /jobs?prefilter_only=true
+    list_res = client.get(
+        f"/api/users/{user_id}/jobs",
+        params={"track_id": track.track_id, "prefilter_only": "true"},
+    )
+    assert list_res.status_code == 200
+    listed_ids = [item["job"]["id"] for item in list_res.json()["items"]]
+    assert job_id in listed_ids
+
+    # Simulate an existing AI evaluation on the manual offer, then run recalculate_lexical_scores
+    scored_at = "2026-12-30T15:00:00Z"
+    conn = init_db(env.jobhunter_db_path)
+    try:
+        with write_transaction(conn):
+            conn.execute(
+                """
+                UPDATE job_matches
+                SET score_grade = 'B',
+                    score_numeric = 78.0,
+                    rationale = 'Buen encaje estratégico manual.',
+                    scored_at = ?
+                WHERE user_id = ? AND job_id = ? AND track_id = ?;
+                """,
+                (scored_at, user_id, job_id, track.track_id),
+            )
+    finally:
+        conn.close()
+
+    bundle = load_user_bundle(env, user_id=user_id)
+    recalculated = recalculate_lexical_scores(bundle, track_id=track.track_id)
+    assert recalculated >= 1
+
+    # Manual offer must still have prefilter_passed=True and untouched AI columns
+    after_res = client.get(
+        f"/api/users/{user_id}/jobs/{job_id}",
+        params={"track_id": track.track_id},
+    )
+    assert after_res.status_code == 200
+    after_match = after_res.json()["matches"][0]
+    assert after_match["prefilter_passed"] is True
+    assert after_match["score_grade"] == "B"
+    assert after_match["score_numeric"] == 78.0
+    assert after_match["rationale"] == "Buen encaje estratégico manual."
+    assert after_match["scored_at"] is not None
+
+
+def test_api_prepare_cv_returns_200_with_pdf_and_spanish_qa_warnings_on_soft_violations(
+    tmp_path: Path,
+) -> None:
+    env, user_id, track = _build_f81_api_workspace(tmp_path)
+    draft_with_soft_issues = _make_base_draft(track)
+    draft_with_soft_issues.experience[0].highlights[0].text = "Optimizó consultas en 99%."
+    draft_with_soft_issues.skills[0].items = ["Python", "Kubernetes"]
+
+    class SoftWarningHermesClient(HermesClient):
+        def tailor_cv(
+            self,
+            offer: JobOffer,
+            track_arg: TrackProfile,
+            master_facts: MasterFacts,
+            **kwargs: object,
+        ) -> TailoredCvDraft:
+            _ = (offer, track_arg, master_facts, kwargs)
+            return draft_with_soft_issues
+
+    pii = PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Alex Candidate")
+    client = TestClient(
+        create_app(
+            env,
+            pii=pii,
+            client_factory=lambda b: SoftWarningHermesClient(config=b.config.hermes),
+        )
+    )
+
+    create_res = client.post(
+        f"/api/users/{user_id}/jobs/manual",
+        json={
+            "title": "Backend Python",
+            "company": "Acme Cloud",
+            "url": "https://example.org/jobs/prepare-soft-1",
+            "description": "Python FastAPI backend.",
+            "track_id": track.track_id,
+        },
+    )
+    assert create_res.status_code == 201
+    job_id = create_res.json()["job"]["id"]
+
+    prep_res = client.post(
+        f"/api/users/{user_id}/jobs/{job_id}/prepare-cv",
+        json={"track_id": track.track_id, "language": "es"},
+    )
+    assert prep_res.status_code == 200, prep_res.text
+    body = prep_res.json()
+    warnings = body["qa_warnings"]
+    assert len(warnings) >= 2
+    codes = {w["code"] for w in warnings}
+    assert "HALLUCINATED_METRIC" in codes
+    assert "UNAUTHORIZED_SKILL" in codes
+    assert all(w["field_path"] and w["message"] for w in warnings)
+    assert any(
+        "revisá" in w["message"].lower() or "no figura" in w["message"].lower() for w in warnings
+    )
+
+    pdf_res = client.get(body["cv_download_url"])
+    assert pdf_res.status_code == 200
+    assert pdf_res.content[:5] == b"%PDF-"
+
+
+@pytest.mark.parametrize("failure_mode", ["pii", "empty"])
+def test_api_prepare_cv_returns_422_and_writes_no_pdf_on_hard_blocks(
+    tmp_path: Path,
+    failure_mode: str,
+) -> None:
+    env, user_id, track = _build_f81_api_workspace(tmp_path)
+
+    if failure_mode == "pii":
+        bad_draft = _make_base_draft(track)
+        bad_draft.summary[0].text = "Contacto directo: leak@example.org."
+        expected_code = "PII_LEAK_DETECTED"
+    else:
+        bad_draft = TailoredCvDraft(track_id=track.track_id, headline="Backend")
+        expected_code = "EMPTY_CV_SECTIONS"
+
+    class HardBlockHermesClient(HermesClient):
+        def tailor_cv(
+            self,
+            offer: JobOffer,
+            track_arg: TrackProfile,
+            master_facts: MasterFacts,
+            **kwargs: object,
+        ) -> TailoredCvDraft:
+            _ = (offer, track_arg, master_facts, kwargs)
+            return bad_draft
+
+    pii = PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Alex Candidate")
+    client = TestClient(
+        create_app(
+            env,
+            pii=pii,
+            client_factory=lambda b: HardBlockHermesClient(config=b.config.hermes),
+        )
+    )
+
+    create_res = client.post(
+        f"/api/users/{user_id}/jobs/manual",
+        json={
+            "title": "Backend Python",
+            "company": "Acme Cloud",
+            "url": f"https://example.org/jobs/prepare-hard-{failure_mode}",
+            "description": "Python FastAPI backend.",
+            "track_id": track.track_id,
+        },
+    )
+    assert create_res.status_code == 201
+    job_id = create_res.json()["job"]["id"]
+
+    prep_res = client.post(
+        f"/api/users/{user_id}/jobs/{job_id}/prepare-cv",
+        json={"track_id": track.track_id, "language": "es"},
+    )
+    assert prep_res.status_code == 422, prep_res.text
+    codes = {v["code"] for v in prep_res.json()["violations"]}
+    assert expected_code in codes
+
+    cvs_dir = env.jobhunter_data_dir / "cvs"
+    generated_pdfs = list(cvs_dir.rglob("*.pdf")) if cvs_dir.exists() else []
+    assert generated_pdfs == []
