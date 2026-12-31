@@ -17,7 +17,7 @@ from app.backend.ingestors.html_common import (
     extract_job_posting_description,
     fetch_html_content,
     parse_relative_date,
-    resolve_ingestor_queries,
+    resolve_portal_query_locations,
     slugify_search_term,
 )
 from app.shared.config import EnvSettings
@@ -128,12 +128,15 @@ class ComputrabajoIngestor(BaseIngestor):
         if not base_url:
             return []
 
-        queries = resolve_ingestor_queries(self.config, self.active_tracks)
-        if not queries:
+        pairs = resolve_portal_query_locations(
+            self.config,
+            self.active_tracks,
+            portal="computrabajo",
+            fallback_param_key="location_slug",
+        )
+        if not pairs:
             return []
 
-        raw_loc_slug = str(self.config.params.get("location_slug") or "").strip()
-        location_slug = slugify_search_term(raw_loc_slug) if raw_loc_slug else ""
         max_pages = max(1, int(self.config.params.get("max_pages", 3)))
         min_delay = float(self.config.params.get("min_delay", 1.0))
         max_delay = float(self.config.params.get("max_delay", 3.0))
@@ -147,12 +150,13 @@ class ComputrabajoIngestor(BaseIngestor):
             transport=self._transport,
             follow_redirects=True,
         ) as client:
-            for query in queries:
+            for query, location_slug in pairs:
                 slug = slugify_search_term(query)
                 if not slug:
                     continue
+                loc_slug = location_slug or ""
                 for page in range(1, max_pages + 1):
-                    url = self._build_listing_url(base_url, slug, location_slug, page)
+                    url = self._build_listing_url(base_url, slug, loc_slug, page)
                     content = fetch_html_content(
                         client,
                         url,

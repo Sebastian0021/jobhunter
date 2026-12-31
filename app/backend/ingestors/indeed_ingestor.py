@@ -20,7 +20,7 @@ from app.backend.ingestors.html_common import (
     build_accept_language,
     parse_relative_date,
     polite_delay,
-    resolve_ingestor_queries,
+    resolve_portal_query_locations,
     strip_html_to_text,
 )
 from app.shared.config import EnvSettings
@@ -307,22 +307,26 @@ class IndeedCffiIngestor(BaseIngestor):
         if not base_url:
             return []
 
-        queries = resolve_ingestor_queries(self.config, self.active_tracks)
-        if not queries:
+        pairs = resolve_portal_query_locations(
+            self.config,
+            self.active_tracks,
+            portal="indeed_cffi",
+            fallback_param_key="location",
+        )
+        if not pairs:
             return []
 
-        raw_location = str(self.config.params.get("location") or "").strip()
         max_pages = max(1, int(self.config.params.get("max_pages", 3)))
         offers: list[JobOffer] = []
         seen_ids: set[str] = set()
 
         with self._session_ctx() as ctx:
             getter = ctx if self._http_get is not None else ctx.get
-            for query in queries:
+            for query, location in pairs:
                 for page in range(max_pages):
                     params: dict[str, str | int] = {"q": query, "start": page * _JOBS_PER_PAGE}
-                    if raw_location:
-                        params["l"] = raw_location
+                    if location:
+                        params["l"] = location
                     url = f"{base_url}/jobs?{urlencode(params)}"
                     html = self._request_html(url, getter)
                     if not html:
