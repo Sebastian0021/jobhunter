@@ -10,6 +10,7 @@ dependencies = [
     "fastapi>=0.115.0,<1.0.0",
     "httpx>=0.29.0",
     "pydantic>=2.10.0,<3.0.0",
+    "pydantic-ai-slim[anthropic,openai]>=2.85.0",
     "pydantic-settings>=2.7.0,<3.0.0",
     "python-jobspy>=1.5.0",
     "pyyaml>=6.0.2,<7.0.0",

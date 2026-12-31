@@ -260,6 +260,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/{user_id}/ai-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get User Ai Settings */
+        get: operations["api_get_user_ai_settings_api_users__user_id__ai_settings_get"];
+        /** Api Update User Ai Settings */
+        put: operations["api_update_user_ai_settings_api_users__user_id__ai_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/ai-settings/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Test User Ai Connection */
+        post: operations["api_test_user_ai_connection_api_users__user_id__ai_settings_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{user_id}/applications": {
         parameters: {
             query?: never;
@@ -658,6 +693,152 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AiConnectionTestRequest */
+        AiConnectionTestRequest: {
+            /** Api Key */
+            api_key?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /**
+             * Clear Api Key
+             * @default false
+             */
+            clear_api_key: boolean;
+            /** Default Model */
+            default_model?: string | null;
+            /** Provider */
+            provider?: ("opencode_go_openai" | "opencode_go_anthropic" | "openai_compatible" | "anthropic") | null;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
+        };
+        /** AiConnectionTestResult */
+        AiConnectionTestResult: {
+            /** Effective Base Url */
+            effective_base_url: string;
+            /**
+             * Error Detail
+             * @default
+             */
+            error_detail: string;
+            /** Latency Ms */
+            latency_ms: number;
+            /** Model Used */
+            model_used: string;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "opencode_go_openai" | "opencode_go_anthropic" | "openai_compatible" | "anthropic";
+            /**
+             * Reply Preview
+             * @default
+             */
+            reply_preview: string;
+        };
+        /** AiProviderPresetView */
+        AiProviderPresetView: {
+            /** Default Base Url */
+            default_base_url: string;
+            /** Description */
+            description: string;
+            /**
+             * Id
+             * @enum {string}
+             */
+            id: "opencode_go_openai" | "opencode_go_anthropic" | "openai_compatible" | "anthropic";
+            /** Label */
+            label: string;
+            /**
+             * Protocol
+             * @enum {string}
+             */
+            protocol: "openai" | "anthropic";
+            /** Requires Session Header */
+            requires_session_header: boolean;
+        };
+        /** AiSettingsPublicView */
+        AiSettingsPublicView: {
+            /**
+             * Active Engine
+             * @enum {string}
+             */
+            active_engine: "native" | "hermes" | "mock";
+            /** Api Key Masked */
+            api_key_masked: string;
+            /** Base Url */
+            base_url: string;
+            /** Chat Model */
+            chat_model: string;
+            /** Default Model */
+            default_model: string;
+            /** Effective Base Url */
+            effective_base_url: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Has Api Key */
+            has_api_key: boolean;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "opencode_go_openai" | "opencode_go_anthropic" | "openai_compatible" | "anthropic";
+            /** Provider Presets */
+            provider_presets: components["schemas"]["AiProviderPresetView"][];
+            /** Requires Session Header */
+            requires_session_header: boolean;
+            /** Scoring Model */
+            scoring_model: string;
+            /** Tailoring Model */
+            tailoring_model: string;
+            /** Timeout Seconds */
+            timeout_seconds: number;
+        };
+        /** AiSettingsUpdateRequest */
+        AiSettingsUpdateRequest: {
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Base Url
+             * @default
+             */
+            base_url: string;
+            /**
+             * Chat Model
+             * @default
+             */
+            chat_model: string;
+            /**
+             * Clear Api Key
+             * @default false
+             */
+            clear_api_key: boolean;
+            /** Default Model */
+            default_model: string;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "opencode_go_openai" | "opencode_go_anthropic" | "openai_compatible" | "anthropic";
+            /**
+             * Scoring Model
+             * @default
+             */
+            scoring_model: string;
+            /**
+             * Tailoring Model
+             * @default
+             */
+            tailoring_model: string;
+            /**
+             * Timeout Seconds
+             * @default 120
+             */
+            timeout_seconds: number;
+        };
         /** ApplicationsListResponse */
         ApplicationsListResponse: {
             /** Items */
@@ -2528,6 +2709,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_get_user_ai_settings_api_users__user_id__ai_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiSettingsPublicView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_update_user_ai_settings_api_users__user_id__ai_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiSettingsPublicView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_test_user_ai_connection_api_users__user_id__ai_settings_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AiConnectionTestRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiConnectionTestResult"];
                 };
             };
             /** @description Validation Error */
