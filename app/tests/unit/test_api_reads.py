@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.backend.api.main import create_app
 from app.shared.config import EnvSettings
 from app.shared.db import init_db, write_transaction
+from app.shared.update_verify import get_project_version
 from app.tests.api_env import build_api_test_env
 
 
@@ -106,7 +107,7 @@ def test_blank_first_run_returns_empty_tracks_and_idle_health(tmp_path: Path) ->
 
     live = client.get("/health")
     assert live.status_code == 200
-    assert live.json() == {"status": "ok"}
+    assert live.json() == {"status": "ok", "version": get_project_version()}
 
     tracks_res = client.get("/api/tracks")
     assert tracks_res.status_code == 200

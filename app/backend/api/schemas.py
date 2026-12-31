@@ -19,6 +19,7 @@ from app.shared.contracts import (
     ScoreGrade,
     ScraperRunStatus,
     StrictModel,
+    TrackColorKey,
     TrackSlug,
     WorkMode,
 )
@@ -32,6 +33,7 @@ class ApiModel(StrictModel):
 
 class HealthLivenessResponse(ApiModel):
     status: Literal["ok"] = "ok"
+    version: str
 
 
 class IngestorHealthItem(ApiModel):
@@ -80,6 +82,7 @@ class UserUpdateRequest(ApiModel):
 class TrackSummary(ApiModel):
     track_id: TrackSlug
     display_name: str
+    color: TrackColorKey | None = None
     purpose: str = ""
     enabled: bool
     is_default: bool = False
@@ -157,6 +160,7 @@ class JobListItem(ApiModel):
     job: JobSummaryView
     match: TrackMatchView | None = None
     application: ApplicationSummaryView | None = None
+    is_new: bool = False
 
 
 class JobsListResponse(ApiModel):
@@ -232,6 +236,7 @@ class ApplicationUpdateRequest(ApiModel):
 class TrackScoringConfigView(ApiModel):
     track_id: TrackSlug
     display_name: str
+    color: TrackColorKey | None = None
     purpose: str = ""
     enabled: bool = False
     is_default: bool = False
@@ -256,6 +261,7 @@ class TrackScoringConfigView(ApiModel):
 
 class TrackScoringUpdateRequest(ApiModel):
     display_name: str | None = Field(default=None, min_length=1)
+    color: TrackColorKey | None = None
     purpose: str | None = None
     enabled: bool | None = None
     is_default: bool | None = None

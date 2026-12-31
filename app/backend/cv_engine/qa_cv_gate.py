@@ -261,6 +261,27 @@ def _check_no_pii(text: str, field_path: str, violations: list[QaViolation]) -> 
         )
 
 
+def _check_not_excluded(
+    evidence_id: str,
+    excluded_ids: set[str],
+    field_path: str,
+    violations: list[QaViolation],
+    *,
+    context_label: str,
+) -> None:
+    if evidence_id in excluded_ids:
+        violations.append(
+            QaViolation(
+                code="EXCLUDED_EVIDENCE",
+                field_path=field_path,
+                message=(
+                    f"La evidencia {evidence_id} ({context_label}) está excluida manualmente "
+                    "para este perfil; quitala del CV o volvé a habilitarla en Filtros y Pesos."
+                ),
+            )
+        )
+
+
 def _check_tags_for_track(
     entry_tags: list[str],
     track_tags: list[str],
@@ -411,8 +432,10 @@ def _validate_highlights(
     *,
     known_skill_keys: set[str],
     parent_label: str,
+    excluded_ids: set[str] | None = None,
 ) -> None:
     hl_map = {hl.evidence_id: hl for hl in source_highlights}
+    blocked = excluded_ids or set()
     for j, hl_claim in enumerate(claims):
         hl_path = f"{parent_path}.highlights[{j}]"
         _check_no_pii(hl_claim.text, f"{hl_path}.text", violations)
@@ -429,6 +452,13 @@ def _validate_highlights(
                 )
             )
             continue
+        _check_not_excluded(
+            src_hl.evidence_id,
+            blocked,
+            hl_path,
+            violations,
+            context_label=f"el logro #{j + 1} de {parent_label}",
+        )
         allowed = _extract_allowed_numeric_tokens(src_hl.text)
         for metric in src_hl.metrics:
             allowed |= _extract_allowed_numeric_tokens(metric)
@@ -485,6 +515,7 @@ def validate_tailored_cv(
     """Validate a TailoredCvDraft deterministically against MasterFacts and TrackProfile."""
     violations: list[QaViolation] = []
     track_tags = track.cv_settings.evidence_tags
+    excluded_ids = set(track.cv_settings.excluded_evidence_ids)
 
     if draft.track_id != track.track_id:
         violations.append(
@@ -548,6 +579,13 @@ def validate_tailored_cv(
                 )
             )
             continue
+        _check_not_excluded(
+            src.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=f"el resumen profesional #{i + 1}",
+        )
         _check_tags_for_track(src.tags, track_tags, src.evidence_id, path, violations)
         _check_text_metrics(
             claim.text,
@@ -579,6 +617,13 @@ def validate_tailored_cv(
             )
             continue
         exp_label = f"la experiencia en «{src_exp.organization}»"
+        _check_not_excluded(
+            src_exp.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=exp_label,
+        )
         _check_tags_for_track(src_exp.tags, track_tags, src_exp.evidence_id, path, violations)
         _check_immutable_pair(
             exp_item.organization,
@@ -627,6 +672,7 @@ def validate_tailored_cv(
             violations,
             known_skill_keys=known_skill_keys,
             parent_label=exp_label,
+            excluded_ids=excluded_ids,
         )
 
     # 3. Projects & highlights
@@ -649,6 +695,13 @@ def validate_tailored_cv(
             )
             continue
         proj_label = f"el proyecto «{src_proj.name}»"
+        _check_not_excluded(
+            src_proj.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=proj_label,
+        )
         _check_tags_for_track(src_proj.tags, track_tags, src_proj.evidence_id, path, violations)
         _check_immutable_pair(
             proj_item.name,
@@ -686,6 +739,7 @@ def validate_tailored_cv(
             violations,
             known_skill_keys=known_skill_keys,
             parent_label=proj_label,
+            excluded_ids=excluded_ids,
         )
 
     # 4. Education entries
@@ -709,6 +763,13 @@ def validate_tailored_cv(
             )
             continue
         edu_label = f"la formación en «{src_edu.institution}»"
+        _check_not_excluded(
+            src_edu.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=edu_label,
+        )
         _check_tags_for_track(src_edu.tags, track_tags, src_edu.evidence_id, path, violations)
         _check_immutable_pair(
             edu_item.institution,
@@ -769,6 +830,13 @@ def validate_tailored_cv(
                 )
             )
             continue
+        _check_not_excluded(
+            src_grp.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=f"el grupo de habilidades «{src_grp.category}»",
+        )
         _check_tags_for_track(src_grp.tags, track_tags, src_grp.evidence_id, path, violations)
         _check_text_metrics(
             grp.category,
@@ -818,6 +886,13 @@ def validate_tailored_cv(
             )
             continue
         cert_label = f"la certificación «{src_cert.name}»"
+        _check_not_excluded(
+            src_cert.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=cert_label,
+        )
         _check_tags_for_track(src_cert.tags, track_tags, src_cert.evidence_id, path, violations)
         _check_translatable_or_immutable(
             cert_item.name,
@@ -871,6 +946,13 @@ def validate_tailored_cv(
             )
             continue
         lang_label = f"el idioma «{src_lang.language}»"
+        _check_not_excluded(
+            src_lang.evidence_id,
+            excluded_ids,
+            path,
+            violations,
+            context_label=lang_label,
+        )
         _check_translatable_or_immutable(
             lang_item.language,
             src_lang.language,

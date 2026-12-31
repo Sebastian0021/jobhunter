@@ -9,6 +9,7 @@ import {
   UsersIcon,
 } from "lucide-react"
 
+import { TrackColorDot } from "@/components/dashboard/offer-badges"
 import { useTheme } from "@/components/theme-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -66,6 +67,11 @@ export function TopBar({
     })),
     { label: "Cambiar usuario…", value: SWITCH_USER_SCREEN_VALUE },
   ]
+
+  const selectedTrack = React.useMemo(
+    () => tracks.find((track) => track.track_id === selectedTrackId) ?? null,
+    [tracks, selectedTrackId]
+  )
 
   const trackSelectItems = [
     { label: "Todos los perfiles", value: ALL_TRACKS_VALUE },
@@ -146,14 +152,21 @@ export function TopBar({
                 }
               }}
             >
-              <SelectTrigger className="w-52" aria-label="Seleccionar perfil de búsqueda">
+              <SelectTrigger className="w-56" aria-label="Seleccionar perfil de búsqueda">
+                {selectedTrack && (
+                  <TrackColorDot trackId={selectedTrack.track_id} color={selectedTrack.color} />
+                )}
                 <SelectValue />
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
                 <SelectGroup>
-                  {trackSelectItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
+                  <SelectItem value={ALL_TRACKS_VALUE}>Todos los perfiles</SelectItem>
+                  {tracks.map((track) => (
+                    <SelectItem key={track.track_id} value={track.track_id}>
+                      <TrackColorDot trackId={track.track_id} color={track.color} />
+                      <span className="truncate">
+                        {track.display_name} ({track.matched_jobs_count})
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectGroup>

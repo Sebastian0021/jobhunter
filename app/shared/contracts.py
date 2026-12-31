@@ -21,6 +21,16 @@ EvidenceId = Annotated[str, Field(pattern=EVIDENCE_ID_RE)]
 UtcTimeStr = Annotated[str, Field(pattern=HHMM_UTC_RE)]
 ExperienceLevel = Literal["any", "junior", "mid", "senior"]
 CvLanguageOption = Literal["es", "en", "both"]
+TrackColorKey = Literal[
+    "slate",
+    "blue",
+    "emerald",
+    "amber",
+    "violet",
+    "rose",
+    "cyan",
+    "orange",
+]
 
 
 def _utc_now() -> datetime:
@@ -129,6 +139,7 @@ class CvSettings(StrictModel):
     default_language: CvLanguageOption = "es"
     underline_links: bool = True
     evidence_tags: list[str] = Field(default_factory=list)
+    excluded_evidence_ids: list[EvidenceId] = Field(default_factory=list)
 
 
 class FormAnswers(StrictModel):
@@ -198,6 +209,7 @@ class TrackProfile(StrictModel):
     schema_version: Literal[1] = 1
     track_id: TrackSlug
     display_name: str = ""
+    color: TrackColorKey | None = None
     purpose: str = ""
     enabled: bool = False
     is_default: bool = False

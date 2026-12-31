@@ -162,27 +162,54 @@ def _tags_allowed(entry_tags: list[str], track_tags: list[str]) -> bool:
 
 
 def filter_facts_for_track(master_facts: MasterFacts, track: TrackProfile) -> MasterFacts:
-    """Return a view of MasterFacts scoped to track.cv_settings.evidence_tags (when defined)."""
+    """Scope MasterFacts by track.cv_settings.evidence_tags and excluded_evidence_ids."""
     allowed_tags = track.cv_settings.evidence_tags
-    if not allowed_tags:
+    excluded_ids = set(track.cv_settings.excluded_evidence_ids)
+    if not allowed_tags and not excluded_ids:
         return master_facts
+
+    def _keep_highlights(entry: Any) -> Any:
+        if not excluded_ids or not any(hl.evidence_id in excluded_ids for hl in entry.highlights):
+            return entry
+        return entry.model_copy(
+            update={
+                "highlights": [hl for hl in entry.highlights if hl.evidence_id not in excluded_ids]
+            }
+        )
+
     return MasterFacts(
         schema_version=master_facts.schema_version,
         summary_facts=[
-            item for item in master_facts.summary_facts if _tags_allowed(item.tags, allowed_tags)
+            item
+            for item in master_facts.summary_facts
+            if item.evidence_id not in excluded_ids and _tags_allowed(item.tags, allowed_tags)
         ],
         experience=[
-            item for item in master_facts.experience if _tags_allowed(item.tags, allowed_tags)
+            _keep_highlights(item)
+            for item in master_facts.experience
+            if item.evidence_id not in excluded_ids and _tags_allowed(item.tags, allowed_tags)
         ],
         education=[
-            item for item in master_facts.education if _tags_allowed(item.tags, allowed_tags)
+            item
+            for item in master_facts.education
+            if item.evidence_id not in excluded_ids and _tags_allowed(item.tags, allowed_tags)
         ],
-        skills=[item for item in master_facts.skills if _tags_allowed(item.tags, allowed_tags)],
+        skills=[
+            item
+            for item in master_facts.skills
+            if item.evidence_id not in excluded_ids and _tags_allowed(item.tags, allowed_tags)
+        ],
         certifications=[
-            item for item in master_facts.certifications if _tags_allowed(item.tags, allowed_tags)
+            item
+            for item in master_facts.certifications
+            if item.evidence_id not in excluded_ids and _tags_allowed(item.tags, allowed_tags)
         ],
-        languages=list(master_facts.languages),
-        projects=[item for item in master_facts.projects if _tags_allowed(item.tags, allowed_tags)],
+        languages=[item for item in master_facts.languages if item.evidence_id not in excluded_ids],
+        projects=[
+            _keep_highlights(item)
+            for item in master_facts.projects
+            if item.evidence_id not in excluded_ids and _tags_allowed(item.tags, allowed_tags)
+        ],
     )
 
 

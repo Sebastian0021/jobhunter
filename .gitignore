@@ -8,6 +8,7 @@
 
 # User data, SQLite DBs, personal YAMLs & generated PDFs (USER_PATHS)
 data/
+.staging-data/
 
 # Python isolated environment & caches
 .venv/

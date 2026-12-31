@@ -776,6 +776,8 @@ export interface components {
             default_language: "es" | "en" | "both";
             /** Evidence Tags */
             evidence_tags?: string[];
+            /** Excluded Evidence Ids */
+            excluded_evidence_ids?: string[];
             /**
              * Locale
              * @default
@@ -958,6 +960,8 @@ export interface components {
              * @constant
              */
             status: "ok";
+            /** Version */
+            version: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1106,6 +1110,11 @@ export interface components {
         /** JobListItem */
         JobListItem: {
             application: components["schemas"]["ApplicationSummaryView"] | null;
+            /**
+             * Is New
+             * @default false
+             */
+            is_new: boolean;
             job: components["schemas"]["JobSummaryView"];
             match: components["schemas"]["TrackMatchView"] | null;
         };
@@ -1598,6 +1607,8 @@ export interface components {
             availability: string;
             /** Available Ingestors */
             available_ingestors: string[];
+            /** Color */
+            color: ("slate" | "blue" | "emerald" | "amber" | "violet" | "rose" | "cyan" | "orange") | null;
             /** Cv Enabled */
             cv_enabled: boolean | null;
             cv_settings: components["schemas"]["CvSettings"];
@@ -1655,6 +1666,8 @@ export interface components {
         TrackScoringUpdateRequest: {
             /** Availability */
             availability?: string | null;
+            /** Color */
+            color?: ("slate" | "blue" | "emerald" | "amber" | "violet" | "rose" | "cyan" | "orange") | null;
             /** Cv Enabled */
             cv_enabled?: boolean | null;
             cv_settings?: components["schemas"]["CvSettings"] | null;
@@ -1719,6 +1732,8 @@ export interface components {
              * @default
              */
             availability: string;
+            /** Color */
+            color: ("slate" | "blue" | "emerald" | "amber" | "violet" | "rose" | "cyan" | "orange") | null;
             /** Cv Enabled */
             cv_enabled: boolean | null;
             cv_settings: components["schemas"]["CvSettings"];
@@ -1924,6 +1939,7 @@ export interface operations {
         parameters: {
             query?: {
                 application_status?: components["schemas"]["ApplicationStatus"] | null;
+                exclude_applied?: boolean;
                 grade?: components["schemas"]["ScoreGrade"] | null;
                 limit?: number;
                 max_age_days?: number | null;
@@ -2543,6 +2559,7 @@ export interface operations {
         parameters: {
             query?: {
                 application_status?: components["schemas"]["ApplicationStatus"] | null;
+                exclude_applied?: boolean;
                 grade?: components["schemas"]["ScoreGrade"] | null;
                 limit?: number;
                 max_age_days?: number | null;

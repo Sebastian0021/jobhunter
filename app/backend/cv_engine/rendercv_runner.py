@@ -488,10 +488,43 @@ def _prepare_safe_rendercv_pii(pii: PiiSettings) -> tuple[list[str], list[dict[s
     return cli_args, fallback_connections
 
 
+def _hydrate_draft_urls_from_facts(
+    draft: TailoredCvDraft,
+    master_facts: MasterFacts | None,
+) -> TailoredCvDraft:
+    """Deterministically fill blank certification/project URLs from master_facts by evidence_id."""
+    if master_facts is None:
+        return draft
+    cert_urls = {c.evidence_id: c.url.strip() for c in master_facts.certifications if c.url.strip()}
+    proj_urls = {p.evidence_id: p.url.strip() for p in master_facts.projects if p.url.strip()}
+
+    changed = False
+    hydrated_certs = []
+    for cert in draft.certifications:
+        if not cert.url.strip() and cert.evidence_id in cert_urls:
+            hydrated_certs.append(cert.model_copy(update={"url": cert_urls[cert.evidence_id]}))
+            changed = True
+        else:
+            hydrated_certs.append(cert)
+
+    hydrated_projs = []
+    for proj in draft.projects:
+        if not proj.url.strip() and proj.evidence_id in proj_urls:
+            hydrated_projs.append(proj.model_copy(update={"url": proj_urls[proj.evidence_id]}))
+            changed = True
+        else:
+            hydrated_projs.append(proj)
+
+    if not changed:
+        return draft
+    return draft.model_copy(update={"certifications": hydrated_certs, "projects": hydrated_projs})
+
+
 def build_rendercv_yaml_dict(
     draft: TailoredCvDraft,
     track: TrackProfile,
     *,
+    master_facts: MasterFacts | None = None,
     default_locale: str = "",
     target_language: Literal["es", "en"] | None = None,
     contact: UserContactProfile | None = None,
@@ -499,6 +532,7 @@ def build_rendercv_yaml_dict(
     compact_level: int = 0,
 ) -> dict[str, Any]:
     """Build a RenderCV v2 YAML mapping from a validated TailoredCvDraft."""
+    draft = _hydrate_draft_urls_from_facts(draft, master_facts)
     resolved_locale = normalize_rendercv_locale(
         target_language or track.cv_settings.locale or default_locale
     )
@@ -794,6 +828,7 @@ def render_validated_cv_pdf(
         yaml_dict = build_rendercv_yaml_dict(
             draft,
             track,
+            master_facts=master_facts,
             default_locale=default_locale,
             target_language=target_language,
             contact=effective_contact,
@@ -816,6 +851,7 @@ def render_validated_cv_pdf(
         audit_dict = build_rendercv_yaml_dict(
             draft,
             track,
+            master_facts=master_facts,
             default_locale=default_locale,
             target_language=target_language,
             contact=None,
