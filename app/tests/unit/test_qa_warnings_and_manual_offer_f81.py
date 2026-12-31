@@ -1,0 +1,481 @@
+"""Unit tests for Fase 8.1: smart qa_cv_gate, non-blocking warnings, and ATS skill rules."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from app.backend.cv_engine.qa_cv_gate import (
+    CvHallucinationError,
+    validate_tailored_cv,
+)
+from app.backend.cv_engine.rendercv_runner import (
+    prepare_tailored_cv_for_job,
+    render_validated_cv_pdf,
+)
+from app.backend.ingestors.base import compute_dedup_hash
+from app.backend.llm.hermes_client import HermesClient
+from app.backend.pipeline import run_ingestion_pipeline
+from app.shared.config import EnvSettings, PiiSettings, RuntimeBundle
+from app.shared.contracts import (
+    AppYamlConfig,
+    CvSettings,
+    ExperienceEntry,
+    ExperienceHighlight,
+    FormAnswers,
+    HermesConfig,
+    JobOffer,
+    MasterFacts,
+    ProjectEntry,
+    SkillGroup,
+    SummaryFact,
+    TailoredCvDraft,
+    TailoredExperienceItem,
+    TailoredProjectItem,
+    TailoredSkillGroup,
+    TailoredTextClaim,
+    TrackProfile,
+    UserProfile,
+)
+from app.tests.conftest import StaticTestIngestor
+
+SKILL_MD_PATH = Path(__file__).resolve().parents[2] / "skills" / "cv-tailor-rendercv" / "SKILL.md"
+
+
+def _make_track() -> TrackProfile:
+    return TrackProfile(
+        track_id="backend-python",
+        display_name="Backend Python",
+        purpose="Backend Python / APIs con foco en calidad y observabilidad.",
+        enabled=True,
+        target_roles=["Backend Engineer"],
+        required_keywords=["python"],
+        preferred_keywords=["fastapi", "postgresql"],
+        locations=["Remote"],
+        cv_settings=CvSettings(
+            locale="es",
+            theme="engineeringresumes",
+            max_pages=1,
+            default_language="es",
+            evidence_tags=["tech"],
+        ),
+        ingestors=["public-json-api"],
+        form_answers=FormAnswers(
+            introduction="Desarrollador backend Python.",
+            salary_note="A convenir.",
+            availability_note="Inmediata.",
+        ),
+    )
+
+
+def _make_facts(
+    *,
+    skill_items: list[str] | None = None,
+    project_highlight_text: str = "Integró cuatro módulos de reportería en tiempo real.",
+    project_highlight_metrics: list[str] | None = None,
+) -> MasterFacts:
+    return MasterFacts(
+        summary_facts=[
+            SummaryFact(
+                evidence_id="EVIDENCE:SUM-01",
+                statement="Desarrollador backend enfocado en Python y APIs confiables.",
+                tags=["tech"],
+            )
+        ],
+        experience=[
+            ExperienceEntry(
+                evidence_id="EVIDENCE:EXP-01",
+                organization="Acme Cloud S.A.",
+                role="Desarrollador Backend",
+                start_date="2024-01",
+                end_date="2025-06",
+                location="Remoto",
+                tags=["tech"],
+                highlights=[
+                    ExperienceHighlight(
+                        evidence_id="EVIDENCE:EXP-01-H1",
+                        text="Optimizó consultas reduciendo tiempos de respuesta en 30%.",
+                        metrics=["30%"],
+                    )
+                ],
+            )
+        ],
+        projects=[
+            ProjectEntry(
+                evidence_id="EVIDENCE:PROJ-01",
+                name="ReportHub",
+                summary="Plataforma web modular para generación de reportes automatizados.",
+                url="https://github.com/example/reporthub",
+                tags=["tech"],
+                highlights=[
+                    ExperienceHighlight(
+                        evidence_id="EVIDENCE:PROJ-01-H1",
+                        text=project_highlight_text,
+                        metrics=project_highlight_metrics or [],
+                    )
+                ],
+            )
+        ],
+        skills=[
+            SkillGroup(
+                evidence_id="EVIDENCE:SKILL-01",
+                category="Backend y Web",
+                items=skill_items
+                if skill_items is not None
+                else [
+                    "Jinja",
+                    "Python",
+                    "PostgreSQL",
+                    "Node.js",
+                    "HTML",
+                    "CSS",
+                    "OAuth",
+                    "AWS S3",
+                    "EC2",
+                ],
+                tags=["tech"],
+            )
+        ],
+    )
+
+
+def _make_base_draft(track: TrackProfile) -> TailoredCvDraft:
+    return TailoredCvDraft(
+        track_id=track.track_id,
+        headline="Desarrollador Backend Python",
+        summary=[
+            TailoredTextClaim(
+                evidence_id="EVIDENCE:SUM-01",
+                text="Desarrollador backend enfocado en Python y APIs confiables.",
+            )
+        ],
+        experience=[
+            TailoredExperienceItem(
+                evidence_id="EVIDENCE:EXP-01",
+                organization="Acme Cloud S.A.",
+                role="Desarrollador Backend",
+                start_date="2024-01",
+                end_date="2025-06",
+                location="Remoto",
+                highlights=[
+                    TailoredTextClaim(
+                        evidence_id="EVIDENCE:EXP-01-H1",
+                        text="Optimizó consultas reduciendo tiempos de respuesta en 30%.",
+                    )
+                ],
+            )
+        ],
+        projects=[
+            TailoredProjectItem(
+                evidence_id="EVIDENCE:PROJ-01",
+                name="ReportHub",
+                summary="Plataforma web modular para generación de reportes automatizados.",
+                url="https://github.com/example/reporthub",
+                highlights=[
+                    TailoredTextClaim(
+                        evidence_id="EVIDENCE:PROJ-01-H1",
+                        text="Integró cuatro módulos de reportería en tiempo real.",
+                    )
+                ],
+            )
+        ],
+        skills=[
+            TailoredSkillGroup(
+                evidence_id="EVIDENCE:SKILL-01",
+                category="Backend y Web",
+                items=["Python", "PostgreSQL"],
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("source_skill", "draft_skill"),
+    [
+        ("Jinja", "Jinja2"),
+        ("Jinja", "jinja2"),
+        ("Python", "Python 3"),
+        ("Python", "python3"),
+        ("PostgreSQL", "Postgres"),
+        ("Postgres", "PostgreSQL"),
+        ("Node.js", "NodeJS"),
+        ("Node.js", "Node"),
+        ("HTML", "HTML5"),
+        ("CSS", "CSS3"),
+        ("OAuth", "OAuth2"),
+        ("JavaScript", "JS"),
+        ("TypeScript", "TS"),
+        ("Kubernetes", "K8s"),
+    ],
+)
+def test_qa_gate_approves_normalized_skill_versions_and_aliases(
+    source_skill: str,
+    draft_skill: str,
+) -> None:
+    track = _make_track()
+    facts = _make_facts(skill_items=[source_skill])
+    draft = _make_base_draft(track)
+    draft.skills[0].items = [draft_skill]
+
+    report = validate_tailored_cv(draft, facts, track)
+    assert report.passed is True, report.violations
+
+
+def test_qa_gate_approves_parenthetical_skill_annotations_and_rejects_unknown_tech() -> None:
+    track = _make_track()
+    facts = _make_facts(skill_items=["PostgreSQL", "Kubernetes"])
+    draft = _make_base_draft(track)
+    draft.skills[0].items = ["PostgreSQL (SQL)", "Kubernetes (K8s)"]
+
+    report = validate_tailored_cv(draft, facts, track)
+    assert report.passed is True, report.violations
+
+    # Without Kubernetes in master_facts, adding it must still raise UNAUTHORIZED_SKILL
+    facts_without_k8s = _make_facts(skill_items=["PostgreSQL", "Python"])
+    bad_draft = _make_base_draft(track)
+    bad_draft.skills[0].items = ["PostgreSQL (SQL)", "Kubernetes"]
+
+    bad_report = validate_tailored_cv(bad_draft, facts_without_k8s, track)
+    assert bad_report.passed is False
+    assert any(v.code == "UNAUTHORIZED_SKILL" for v in bad_report.violations)
+
+
+@pytest.mark.parametrize(
+    ("highlight_text", "highlight_metrics", "summary_text"),
+    [
+        (
+            "Integró cuatro módulos de reportería en tiempo real.",
+            [],
+            "Plataforma web con 4 módulos de reportería automatizada.",
+        ),
+        (
+            "Built four automated ETL connectors for finance.",
+            [],
+            "Modular web platform coordinating 4 automated connectors.",
+        ),
+        (
+            "Coordinó pipelines diarios.",
+            ["4"],
+            "Plataforma modular con 4 pipelines automatizados.",
+        ),
+    ],
+)
+def test_qa_gate_approves_project_summary_number_grounded_in_project_highlights_or_words(
+    highlight_text: str,
+    highlight_metrics: list[str],
+    summary_text: str,
+) -> None:
+    track = _make_track()
+    facts = _make_facts(
+        project_highlight_text=highlight_text,
+        project_highlight_metrics=highlight_metrics,
+    )
+    draft = _make_base_draft(track)
+    draft.projects[0].summary = summary_text
+    draft.projects[0].highlights[0].text = highlight_text
+
+    report = validate_tailored_cv(draft, facts, track)
+    assert report.passed is True, report.violations
+
+
+def test_qa_gate_allows_known_tech_alphanumeric_tokens_but_flags_invented_metrics() -> None:
+    track = _make_track()
+    facts = _make_facts()
+    draft = _make_base_draft(track)
+    draft.summary[
+        0
+    ].text = "Desarrollador backend con Python3, Jinja2, HTML5, CSS3, OAuth2, S3 y EC2."
+    draft.projects[0].summary = "Motor de plantillas en Jinja2 y Python3 desplegado en EC2 y S3."
+
+    ok_report = validate_tailored_cv(draft, facts, track)
+    assert ok_report.passed is True, ok_report.violations
+
+    # Invented metrics and years must still trigger HALLUCINATED_METRIC
+    for bad_text in (
+        "Redujo costos en 99% usando Python3.",
+        "Mejoró throughput en 75% sobre EC2.",
+        "Ingeniero con 10+ años en Python3.",
+        "Diseñado desde 2019 en Jinja2.",
+    ):
+        bad_draft = _make_base_draft(track)
+        bad_draft.summary[0].text = bad_text
+        bad_report = validate_tailored_cv(bad_draft, facts, track)
+        assert bad_report.passed is False, f"Expected failure for: {bad_text}"
+        assert any(v.code == "HALLUCINATED_METRIC" for v in bad_report.violations)
+
+
+def test_render_validated_cv_pdf_non_strict_compiles_with_spanish_warnings_and_strict_blocks(
+    tmp_path: Path,
+) -> None:
+    track = _make_track()
+    facts = _make_facts()
+    draft = _make_base_draft(track)
+    draft.experience[0].highlights[0].text = "Optimizó consultas reduciendo tiempos en 99%."
+    draft.experience[0].start_date = "2020-01"
+    pii = PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Alex Candidate")
+
+    # strict_qa=False compiles PDF and returns Spanish warnings
+    soft_pdf = tmp_path / "soft_warnings.pdf"
+    artifact = render_validated_cv_pdf(
+        draft,
+        master_facts=facts,
+        track=track,
+        output_pdf_path=soft_pdf,
+        pii=pii,
+        strict_qa=False,
+    )
+    assert soft_pdf.is_file()
+    assert soft_pdf.read_bytes()[:5] == b"%PDF-"
+    assert len(artifact.qa_warnings) >= 2
+    codes = {w.code for w in artifact.qa_warnings}
+    assert "HALLUCINATED_METRIC" in codes
+    assert "IMMUTABLE_FIELD_MUTATED" in codes
+    # Clear Spanish wording
+    assert all(w.message.strip() for w in artifact.qa_warnings)
+    assert any(
+        "revisá" in w.message.lower() or "esperaba" in w.message.lower()
+        for w in artifact.qa_warnings
+    )
+
+    # strict_qa=True keeps fail-closed behavior and writes no PDF
+    strict_pdf = tmp_path / "strict_blocked.pdf"
+    with pytest.raises(CvHallucinationError):
+        render_validated_cv_pdf(
+            draft,
+            master_facts=facts,
+            track=track,
+            output_pdf_path=strict_pdf,
+            pii=pii,
+            strict_qa=True,
+        )
+    assert not strict_pdf.exists()
+
+
+def test_render_validated_cv_pdf_non_strict_still_blocks_pii_leak_and_empty_sections(
+    tmp_path: Path,
+) -> None:
+    track = _make_track()
+    facts = _make_facts()
+    pii = PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Alex Candidate")
+
+    # 1. PII leak in text must still raise CvHallucinationError even with strict_qa=False
+    pii_draft = _make_base_draft(track)
+    pii_draft.summary[0].text = "Contacto directo: leak@example.org o +54 9 11 5555-8888."
+    pii_pdf = tmp_path / "pii_blocked.pdf"
+    with pytest.raises(CvHallucinationError) as pii_exc:
+        render_validated_cv_pdf(
+            pii_draft,
+            master_facts=facts,
+            track=track,
+            output_pdf_path=pii_pdf,
+            pii=pii,
+            strict_qa=False,
+        )
+    assert any(v.code == "PII_LEAK_DETECTED" for v in pii_exc.value.violations)
+    assert not pii_pdf.exists()
+
+    # 2. Empty CV sections must still raise CvHallucinationError even with strict_qa=False
+    empty_draft = TailoredCvDraft(track_id=track.track_id, headline="Backend")
+    empty_pdf = tmp_path / "empty_blocked.pdf"
+    with pytest.raises(CvHallucinationError) as empty_exc:
+        render_validated_cv_pdf(
+            empty_draft,
+            master_facts=facts,
+            track=track,
+            output_pdf_path=empty_pdf,
+            pii=pii,
+            strict_qa=False,
+        )
+    assert any(v.code == "EMPTY_CV_SECTIONS" for v in empty_exc.value.violations)
+    assert not empty_pdf.exists()
+
+
+def test_prepare_tailored_cv_for_job_defaults_non_strict_and_deduplicates_variant_warnings(
+    tmp_path: Path,
+) -> None:
+    track = _make_track()
+    facts = _make_facts()
+    db_path = tmp_path / "jobs.sqlite"
+    env = EnvSettings(
+        _env_file=None,
+        JOBHUNTER_DATA_DIR=tmp_path,
+        JOBHUNTER_DB_PATH=db_path,
+        LLM_PROVIDER="hermes",
+    )
+    user = UserProfile(user_id="dev", display_name="Dev")
+    bundle = RuntimeBundle(
+        env=env,
+        config=AppYamlConfig(hermes=HermesConfig(provider="hermes", model_provider="opencode-go")),
+        master_facts=facts,
+        tracks={track.track_id: track},
+        user=user,
+        user_dir=tmp_path / "users" / user.user_id,
+    )
+    offer = JobOffer(
+        source_id="public-json-api",
+        external_id="offer-f81-1",
+        dedup_hash=compute_dedup_hash(
+            "public-json-api",
+            "Backend Engineer",
+            "Cloud Corp",
+            "https://example.org/offer-f81-1",
+        ),
+        title="Backend Engineer",
+        company="Cloud Corp",
+        url="https://example.org/offer-f81-1",
+        work_mode="remote",
+        description_raw="Python and PostgreSQL backend.",
+    )
+    run_ingestion_pipeline(
+        bundle,
+        dry_run=False,
+        ingestors=[StaticTestIngestor("public-json-api", [offer])],
+    )
+
+    draft_with_warning = _make_base_draft(track)
+    draft_with_warning.experience[0].highlights[0].text = "Redujo latencia en 99%."
+
+    def fake_hermes_runner(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=argv,
+            returncode=0,
+            stdout=draft_with_warning.model_dump_json(),
+            stderr="",
+        )
+
+    client = HermesClient.from_bundle(bundle, runner=fake_hermes_runner)
+    prepared = prepare_tailored_cv_for_job(
+        bundle,
+        job_id=1,
+        track_id=track.track_id,
+        language="both",
+        pii=PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Alex Candidate"),
+        client=client,
+    )
+
+    assert set(prepared.variants.keys()) == {"es", "en"}
+    assert prepared.variants["es"].pdf_path.is_file()
+    assert prepared.variants["en"].pdf_path.is_file()
+    # Both variants triggered the same HALLUCINATED_METRIC warning; bundle must deduplicate it
+    metric_warnings = [w for w in prepared.qa_warnings if w.code == "HALLUCINATED_METRIC"]
+    assert len(metric_warnings) == 1
+    assert prepared.qa_warnings == sorted(
+        prepared.qa_warnings, key=lambda w: (w.code, w.field_path, w.message)
+    )
+
+
+def test_cv_tailor_skill_md_contains_ats_p1_p2_p3_projects_honesty_and_trim_order() -> None:
+    content = SKILL_MD_PATH.read_text(encoding="utf-8")
+    lower = content.lower()
+    assert "P1" in content
+    assert "P2" in content
+    assert "P3" in content
+    assert "Rewording is fine; strengthening is not" in content
+    assert "2–3" in content or "2-3" in content
+    assert "PostgreSQL (SQL)" in content or "Kubernetes (K8s)" in content
+    # Explicit page trimming order (old role bullets -> skill rows -> unrelated certs -> summary)
+    assert "recorte" in lower
+    assert "certificaciones" in lower
+    assert "summary" in lower

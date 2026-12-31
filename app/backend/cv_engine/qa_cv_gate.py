@@ -1,4 +1,4 @@
-"""Deterministic fail-closed anti-hallucination CV gate executed prior to RenderCV."""
+"""Deterministic anti-hallucination CV gate executed prior to RenderCV."""
 
 from __future__ import annotations
 
@@ -24,6 +24,65 @@ from app.shared.contracts import (
 EMAIL_PII_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 PHONE_PII_RE = re.compile(r"(?<!\w)\+\d[\d\s().-]{7,}\d(?!\w)")
 NUMERIC_TOKEN_RE = re.compile(r"[A-Za-z$€£¥]*\d+(?:[.,:/-]\d+)*[%+xXkKmMbB]*")
+_WORD_RE = re.compile(r"\b[a-záéíóúüñ]+\b")
+_ALPHA_TECH_TOKEN_RE = re.compile(r"^[a-z]+[0-9]+(?:[._-][0-9]+)*$")
+_PAREN_ANNOTATION_RE = re.compile(r"^(.+?)\s*\(([^()]+)\)\s*$")
+_STANDALONE_VERSION_RE = re.compile(r"^v?\d+(?:\.\d+)*$")
+_ATTACHED_VERSION_RE = re.compile(r"^([a-z]{3,})\d+(?:\.\d+)*$")
+_SKILL_SUBTOKEN_SPLIT_RE = re.compile(r"[\s/,;()]+")
+
+HARD_BLOCK_VIOLATION_CODES: frozenset[str] = frozenset(
+    {
+        "EMPTY_CV_SECTIONS",
+        "PII_LEAK_DETECTED",
+    }
+)
+
+_NUMBER_WORDS: dict[str, str] = {
+    "un": "1",
+    "una": "1",
+    "uno": "1",
+    "one": "1",
+    "dos": "2",
+    "two": "2",
+    "tres": "3",
+    "three": "3",
+    "cuatro": "4",
+    "four": "4",
+    "cinco": "5",
+    "five": "5",
+    "seis": "6",
+    "six": "6",
+    "siete": "7",
+    "seven": "7",
+    "ocho": "8",
+    "eight": "8",
+    "nueve": "9",
+    "nine": "9",
+    "diez": "10",
+    "ten": "10",
+}
+
+_SKILL_ALIASES: dict[str, str] = {
+    "postgres": "postgresql",
+    "postgresql": "postgresql",
+    "node": "nodejs",
+    "nodejs": "nodejs",
+    "js": "javascript",
+    "javascript": "javascript",
+    "ts": "typescript",
+    "typescript": "typescript",
+    "k8s": "kubernetes",
+    "kubernetes": "kubernetes",
+    "reactjs": "react",
+    "vuejs": "vue",
+    "expressjs": "express",
+    "py": "python",
+    "awss3": "s3",
+    "amazons3": "s3",
+    "awsec2": "ec2",
+    "amazonec2": "ec2",
+}
 
 
 @dataclass(frozen=True)
@@ -72,6 +131,109 @@ def extract_numeric_tokens(text: str) -> set[str]:
     return tokens
 
 
+def _extract_word_numeric_tokens(text: str) -> set[str]:
+    """Map basic Spanish/English number words (uno..diez / one..ten) to digit strings."""
+    if not text:
+        return set()
+    tokens: set[str] = set()
+    for word in _WORD_RE.findall(text.lower()):
+        mapped = _NUMBER_WORDS.get(word)
+        if mapped is not None:
+            tokens.add(mapped)
+    return tokens
+
+
+def _extract_allowed_numeric_tokens(text: str) -> set[str]:
+    return extract_numeric_tokens(text) | _extract_word_numeric_tokens(text)
+
+
+def _strip_trailing_version(text: str) -> str:
+    """Strip trailing versions from tech names (e.g. 'python 3' -> 'python')."""
+    parts = text.split()
+    if not parts:
+        return ""
+    if len(parts) >= 2 and _STANDALONE_VERSION_RE.match(parts[-1]):
+        prev_letters = re.sub(r"[^a-z]", "", parts[-2])
+        if len(prev_letters) >= 3:
+            parts = parts[:-1]
+    if parts:
+        attached = _ATTACHED_VERSION_RE.match(parts[-1])
+        if attached:
+            parts[-1] = attached.group(1)
+    return " ".join(parts)
+
+
+def _normalize_skill_key(raw: str) -> str:
+    """Normalize a skill name ignoring trailing versions, punctuation, and common aliases."""
+    lowered = _norm_ws(raw).lower()
+    if not lowered:
+        return ""
+    without_version = _strip_trailing_version(lowered)
+    compacted = re.sub(r"[\s._/-]+", "", without_version)
+    return _SKILL_ALIASES.get(compacted, compacted)
+
+
+def _expand_skill_keys(raw: str, *, include_subtokens: bool = False) -> set[str]:
+    """Return canonical keys for a skill item, including base/parenthetical forms."""
+    cleaned = _norm_ws(raw)
+    if not cleaned:
+        return set()
+    keys: set[str] = set()
+    full_key = _normalize_skill_key(cleaned)
+    if full_key:
+        keys.add(full_key)
+    paren_match = _PAREN_ANNOTATION_RE.match(cleaned)
+    if paren_match:
+        base_key = _normalize_skill_key(paren_match.group(1))
+        paren_key = _normalize_skill_key(paren_match.group(2))
+        if base_key:
+            keys.add(base_key)
+        if paren_key:
+            keys.add(paren_key)
+    if include_subtokens:
+        for part in _SKILL_SUBTOKEN_SPLIT_RE.split(cleaned):
+            part_key = _normalize_skill_key(part)
+            if part_key:
+                keys.add(part_key)
+    return keys
+
+
+def _collect_known_skill_keys(master_facts: MasterFacts, track: TrackProfile) -> set[str]:
+    scoped = filter_facts_for_track(master_facts, track)
+    keys: set[str] = set()
+    for grp in scoped.skills:
+        for item in grp.items:
+            if item.strip():
+                keys |= _expand_skill_keys(item, include_subtokens=True)
+    if "kubernetes" in keys:
+        keys.add("k8")
+        keys.add("k8s")
+    return keys
+
+
+def _is_known_tech_token(token: str, known_skill_keys: set[str]) -> bool:
+    if not known_skill_keys or not _ALPHA_TECH_TOKEN_RE.match(token):
+        return False
+    if token in known_skill_keys:
+        return True
+    return _normalize_skill_key(token) in known_skill_keys
+
+
+def _is_authorized_skill_item(skill_item: str, allowed_keys: set[str]) -> bool:
+    cleaned = _norm_ws(skill_item)
+    if not cleaned:
+        return False
+    if _normalize_skill_key(cleaned) in allowed_keys:
+        return True
+    paren_match = _PAREN_ANNOTATION_RE.match(cleaned)
+    if paren_match:
+        base_key = _normalize_skill_key(paren_match.group(1))
+        paren_key = _normalize_skill_key(paren_match.group(2))
+        if base_key in allowed_keys or paren_key in allowed_keys:
+            return True
+    return False
+
+
 def _check_no_pii(text: str, field_path: str, violations: list[QaViolation]) -> None:
     if not text:
         return
@@ -80,7 +242,10 @@ def _check_no_pii(text: str, field_path: str, violations: list[QaViolation]) -> 
             QaViolation(
                 code="PII_LEAK_DETECTED",
                 field_path=field_path,
-                message="Email pattern detected inside non-PII CV draft.",
+                message=(
+                    f"Se detectó un correo electrónico en {field_path}; el borrador del CV "
+                    "no debe incluir datos personales (PII)."
+                ),
             )
         )
     if PHONE_PII_RE.search(text):
@@ -88,7 +253,10 @@ def _check_no_pii(text: str, field_path: str, violations: list[QaViolation]) -> 
             QaViolation(
                 code="PII_LEAK_DETECTED",
                 field_path=field_path,
-                message="Phone number pattern detected inside non-PII CV draft.",
+                message=(
+                    f"Se detectó un número de teléfono en {field_path}; el borrador del CV "
+                    "no debe incluir datos personales (PII)."
+                ),
             )
         )
 
@@ -110,8 +278,8 @@ def _check_tags_for_track(
                 code="CROSS_TRACK_EVIDENCE",
                 field_path=field_path,
                 message=(
-                    f"Evidence {evidence_id} tags {entry_tags} do not intersect "
-                    f"track evidence_tags {track_tags}."
+                    f"La evidencia {evidence_id} (etiquetas {entry_tags}) no coincide con las "
+                    f"etiquetas del perfil ({track_tags}); revisá {field_path}."
                 ),
             )
         )
@@ -124,9 +292,11 @@ def _check_immutable_pair(
     violations: list[QaViolation],
     *,
     allow_blank_actual: bool = False,
+    context_label: str | None = None,
 ) -> None:
     norm_actual = _norm_ws(actual)
     norm_expected = _norm_ws(expected)
+    label = context_label or field_path
     if allow_blank_actual and not norm_actual:
         return
     if norm_actual != norm_expected:
@@ -134,7 +304,10 @@ def _check_immutable_pair(
             QaViolation(
                 code="IMMUTABLE_FIELD_MUTATED",
                 field_path=field_path,
-                message=f"Expected verbatim {norm_expected!r}, got {norm_actual!r}.",
+                message=(
+                    f"El campo {label} cambió respecto de tu carrera: se esperaba "
+                    f"{norm_expected!r} y apareció {norm_actual!r}. Revisá este dato."
+                ),
             )
         )
 
@@ -147,7 +320,10 @@ def _check_translatable_or_immutable(
     *,
     allow_translation: bool,
     allow_blank_actual: bool = False,
+    known_skill_keys: set[str] | None = None,
+    context_label: str | None = None,
 ) -> None:
+    label = context_label or field_path
     if not allow_translation:
         _check_immutable_pair(
             actual,
@@ -155,6 +331,7 @@ def _check_translatable_or_immutable(
             field_path,
             violations,
             allow_blank_actual=allow_blank_actual,
+            context_label=label,
         )
         return
     norm_actual = _norm_ws(actual)
@@ -165,7 +342,10 @@ def _check_translatable_or_immutable(
                 QaViolation(
                     code="IMMUTABLE_FIELD_MUTATED",
                     field_path=field_path,
-                    message=f"Field is empty in master_facts; cannot invent {norm_actual!r}.",
+                    message=(
+                        f"El campo {label} está vacío en tu carrera; no se puede agregar "
+                        f"{norm_actual!r}."
+                    ),
                 )
             )
         return
@@ -175,11 +355,21 @@ def _check_translatable_or_immutable(
                 QaViolation(
                     code="IMMUTABLE_FIELD_MUTATED",
                     field_path=field_path,
-                    message=f"Expected non-empty translation for {norm_expected!r}, got blank.",
+                    message=(
+                        f"El campo {label} quedó vacío al traducir {norm_expected!r}; "
+                        "revisá que conserve el dato."
+                    ),
                 )
             )
         return
-    _check_text_metrics(actual, extract_numeric_tokens(expected), field_path, violations)
+    _check_text_metrics(
+        actual,
+        _extract_allowed_numeric_tokens(expected),
+        field_path,
+        violations,
+        known_skill_keys=known_skill_keys,
+        context_label=label,
+    )
 
 
 def _check_text_metrics(
@@ -187,17 +377,27 @@ def _check_text_metrics(
     allowed_tokens: set[str],
     field_path: str,
     violations: list[QaViolation],
+    *,
+    known_skill_keys: set[str] | None = None,
+    context_label: str | None = None,
 ) -> None:
     present_tokens = extract_numeric_tokens(claim_text)
-    unauthorized = sorted(present_tokens - allowed_tokens)
+    skill_keys = known_skill_keys or set()
+    unauthorized = sorted(
+        tok
+        for tok in (present_tokens - allowed_tokens)
+        if not _is_known_tech_token(tok, skill_keys)
+    )
     if unauthorized:
+        label = context_label or field_path
+        tokens_str = ", ".join(unauthorized)
         violations.append(
             QaViolation(
                 code="HALLUCINATED_METRIC",
                 field_path=field_path,
                 message=(
-                    f"Unauthorized numeric/metric tokens {unauthorized} not grounded "
-                    f"in source evidence ({sorted(allowed_tokens)})."
+                    f"En {label} aparecieron números o métricas ({tokens_str}) que no figuran "
+                    "en la evidencia original; revisá si son exactos antes de enviar."
                 ),
             )
         )
@@ -208,6 +408,9 @@ def _validate_highlights(
     source_highlights: list[ExperienceHighlight],
     parent_path: str,
     violations: list[QaViolation],
+    *,
+    known_skill_keys: set[str],
+    parent_label: str,
 ) -> None:
     hl_map = {hl.evidence_id: hl for hl in source_highlights}
     for j, hl_claim in enumerate(claims):
@@ -220,16 +423,23 @@ def _validate_highlights(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{hl_path}.evidence_id",
                     message=(
-                        f"Highlight evidence_id {hl_claim.evidence_id!r} does not belong "
-                        f"to parent entry at {parent_path}."
+                        f"El logro #{j + 1} de {parent_label} referencia {hl_claim.evidence_id!r}, "
+                        "que no pertenece a esa entrada en tu carrera."
                     ),
                 )
             )
             continue
-        allowed = extract_numeric_tokens(src_hl.text)
+        allowed = _extract_allowed_numeric_tokens(src_hl.text)
         for metric in src_hl.metrics:
-            allowed |= extract_numeric_tokens(metric)
-        _check_text_metrics(hl_claim.text, allowed, f"{hl_path}.text", violations)
+            allowed |= _extract_allowed_numeric_tokens(metric)
+        _check_text_metrics(
+            hl_claim.text,
+            allowed,
+            f"{hl_path}.text",
+            violations,
+            known_skill_keys=known_skill_keys,
+            context_label=f"el logro #{j + 1} de {parent_label}",
+        )
 
 
 def _collect_track_and_facts_numeric_universe(
@@ -246,22 +456,22 @@ def _collect_track_and_facts_numeric_universe(
         str(track.salary_expectation.min or ""),
         str(track.salary_expectation.max or ""),
     ):
-        tokens |= extract_numeric_tokens(text)
+        tokens |= _extract_allowed_numeric_tokens(text)
     for item in scoped.summary_facts:
-        tokens |= extract_numeric_tokens(item.statement)
+        tokens |= _extract_allowed_numeric_tokens(item.statement)
     for exp in scoped.experience:
-        tokens |= extract_numeric_tokens(exp.start_date)
-        tokens |= extract_numeric_tokens(exp.end_date)
+        tokens |= _extract_allowed_numeric_tokens(exp.start_date)
+        tokens |= _extract_allowed_numeric_tokens(exp.end_date)
         for hl in exp.highlights:
-            tokens |= extract_numeric_tokens(hl.text)
+            tokens |= _extract_allowed_numeric_tokens(hl.text)
             for m in hl.metrics:
-                tokens |= extract_numeric_tokens(m)
+                tokens |= _extract_allowed_numeric_tokens(m)
     for proj in scoped.projects:
-        tokens |= extract_numeric_tokens(proj.summary)
+        tokens |= _extract_allowed_numeric_tokens(proj.summary)
         for hl in proj.highlights:
-            tokens |= extract_numeric_tokens(hl.text)
+            tokens |= _extract_allowed_numeric_tokens(hl.text)
             for m in hl.metrics:
-                tokens |= extract_numeric_tokens(m)
+                tokens |= _extract_allowed_numeric_tokens(m)
     return tokens
 
 
@@ -281,7 +491,10 @@ def validate_tailored_cv(
             QaViolation(
                 code="TRACK_MISMATCH",
                 field_path="track_id",
-                message=f"Draft track_id {draft.track_id!r} != target track {track.track_id!r}.",
+                message=(
+                    f"El perfil del borrador ({draft.track_id!r}) no coincide con el perfil "
+                    f"seleccionado ({track.track_id!r})."
+                ),
             )
         )
 
@@ -301,13 +514,21 @@ def validate_tailored_cv(
             QaViolation(
                 code="EMPTY_CV_SECTIONS",
                 field_path="draft",
-                message="Tailored CV draft contains zero populated CV sections.",
+                message="El borrador del CV no tiene secciones con contenido para compilar.",
             )
         )
 
     allowed_form_numbers = _collect_track_and_facts_numeric_universe(master_facts, track)
+    known_skill_keys = _collect_known_skill_keys(master_facts, track)
     _check_no_pii(draft.headline, "headline", violations)
-    _check_text_metrics(draft.headline, allowed_form_numbers, "headline", violations)
+    _check_text_metrics(
+        draft.headline,
+        allowed_form_numbers,
+        "headline",
+        violations,
+        known_skill_keys=known_skill_keys,
+        context_label="el titular del CV (headline)",
+    )
 
     # 1. Summary claims
     summary_map = {s.evidence_id: s for s in master_facts.summary_facts}
@@ -320,16 +541,21 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown summary evidence_id {claim.evidence_id!r}.",
+                    message=(
+                        f"No se encontró la evidencia {claim.evidence_id!r} en tu resumen "
+                        f"profesional (summary[{i}])."
+                    ),
                 )
             )
             continue
         _check_tags_for_track(src.tags, track_tags, src.evidence_id, path, violations)
         _check_text_metrics(
             claim.text,
-            extract_numeric_tokens(src.statement),
+            _extract_allowed_numeric_tokens(src.statement),
             f"{path}.text",
             violations,
+            known_skill_keys=known_skill_keys,
+            context_label=f"el resumen profesional #{i + 1}",
         )
 
     # 2. Experience entries & highlights
@@ -345,13 +571,21 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown experience evidence_id {exp_item.evidence_id!r}.",
+                    message=(
+                        f"No se encontró la experiencia {exp_item.evidence_id!r} en tu carrera "
+                        f"({path})."
+                    ),
                 )
             )
             continue
+        exp_label = f"la experiencia en «{src_exp.organization}»"
         _check_tags_for_track(src_exp.tags, track_tags, src_exp.evidence_id, path, violations)
         _check_immutable_pair(
-            exp_item.organization, src_exp.organization, f"{path}.organization", violations
+            exp_item.organization,
+            src_exp.organization,
+            f"{path}.organization",
+            violations,
+            context_label=f"empresa de {exp_label}",
         )
         _check_translatable_or_immutable(
             exp_item.role,
@@ -359,11 +593,23 @@ def validate_tailored_cv(
             f"{path}.role",
             violations,
             allow_translation=allow_translation,
+            known_skill_keys=known_skill_keys,
+            context_label=f"rol en {exp_label}",
         )
         _check_immutable_pair(
-            exp_item.start_date, src_exp.start_date, f"{path}.start_date", violations
+            exp_item.start_date,
+            src_exp.start_date,
+            f"{path}.start_date",
+            violations,
+            context_label=f"fecha de inicio de {exp_label}",
         )
-        _check_immutable_pair(exp_item.end_date, src_exp.end_date, f"{path}.end_date", violations)
+        _check_immutable_pair(
+            exp_item.end_date,
+            src_exp.end_date,
+            f"{path}.end_date",
+            violations,
+            context_label=f"fecha de fin de {exp_label}",
+        )
         _check_translatable_or_immutable(
             exp_item.location,
             src_exp.location,
@@ -371,8 +617,17 @@ def validate_tailored_cv(
             violations,
             allow_translation=allow_translation,
             allow_blank_actual=True,
+            known_skill_keys=known_skill_keys,
+            context_label=f"ubicación de {exp_label}",
         )
-        _validate_highlights(exp_item.highlights, src_exp.highlights, path, violations)
+        _validate_highlights(
+            exp_item.highlights,
+            src_exp.highlights,
+            path,
+            violations,
+            known_skill_keys=known_skill_keys,
+            parent_label=exp_label,
+        )
 
     # 3. Projects & highlights
     proj_map = {p.evidence_id: p for p in master_facts.projects}
@@ -386,27 +641,52 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown project evidence_id {proj_item.evidence_id!r}.",
+                    message=(
+                        f"No se encontró el proyecto {proj_item.evidence_id!r} en tu carrera "
+                        f"({path})."
+                    ),
                 )
             )
             continue
+        proj_label = f"el proyecto «{src_proj.name}»"
         _check_tags_for_track(src_proj.tags, track_tags, src_proj.evidence_id, path, violations)
-        _check_immutable_pair(proj_item.name, src_proj.name, f"{path}.name", violations)
+        _check_immutable_pair(
+            proj_item.name,
+            src_proj.name,
+            f"{path}.name",
+            violations,
+            context_label=f"nombre de {proj_label}",
+        )
         _check_immutable_pair(
             proj_item.url,
             src_proj.url,
             f"{path}.url",
             violations,
             allow_blank_actual=True,
+            context_label=f"URL de {proj_label}",
         )
         if proj_item.summary:
+            proj_allowed = _extract_allowed_numeric_tokens(src_proj.summary)
+            for hl in src_proj.highlights:
+                proj_allowed |= _extract_allowed_numeric_tokens(hl.text)
+                for metric in hl.metrics:
+                    proj_allowed |= _extract_allowed_numeric_tokens(metric)
             _check_text_metrics(
                 proj_item.summary,
-                extract_numeric_tokens(src_proj.summary),
+                proj_allowed,
                 f"{path}.summary",
                 violations,
+                known_skill_keys=known_skill_keys,
+                context_label=f"el resumen de {proj_label}",
             )
-        _validate_highlights(proj_item.highlights, src_proj.highlights, path, violations)
+        _validate_highlights(
+            proj_item.highlights,
+            src_proj.highlights,
+            path,
+            violations,
+            known_skill_keys=known_skill_keys,
+            parent_label=proj_label,
+        )
 
     # 4. Education entries
     edu_map = {e.evidence_id: e for e in master_facts.education}
@@ -421,13 +701,21 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown education evidence_id {edu_item.evidence_id!r}.",
+                    message=(
+                        f"No se encontró la formación {edu_item.evidence_id!r} en tu carrera "
+                        f"({path})."
+                    ),
                 )
             )
             continue
+        edu_label = f"la formación en «{src_edu.institution}»"
         _check_tags_for_track(src_edu.tags, track_tags, src_edu.evidence_id, path, violations)
         _check_immutable_pair(
-            edu_item.institution, src_edu.institution, f"{path}.institution", violations
+            edu_item.institution,
+            src_edu.institution,
+            f"{path}.institution",
+            violations,
+            context_label=f"institución de {edu_label}",
         )
         _check_translatable_or_immutable(
             edu_item.degree,
@@ -435,6 +723,8 @@ def validate_tailored_cv(
             f"{path}.degree",
             violations,
             allow_translation=allow_translation,
+            known_skill_keys=known_skill_keys,
+            context_label=f"título de {edu_label}",
         )
         _check_translatable_or_immutable(
             edu_item.area,
@@ -443,13 +733,25 @@ def validate_tailored_cv(
             violations,
             allow_translation=allow_translation,
             allow_blank_actual=True,
+            known_skill_keys=known_skill_keys,
+            context_label=f"área de {edu_label}",
         )
         _check_immutable_pair(
-            edu_item.start_date, src_edu.start_date, f"{path}.start_date", violations
+            edu_item.start_date,
+            src_edu.start_date,
+            f"{path}.start_date",
+            violations,
+            context_label=f"fecha de inicio de {edu_label}",
         )
-        _check_immutable_pair(edu_item.end_date, src_edu.end_date, f"{path}.end_date", violations)
+        _check_immutable_pair(
+            edu_item.end_date,
+            src_edu.end_date,
+            f"{path}.end_date",
+            violations,
+            context_label=f"fecha de fin de {edu_label}",
+        )
 
-    # 5. Skills groups (strict subset of referenced SkillGroup)
+    # 5. Skills groups (normalized matching + parenthetical acronym/full-name annotations)
     skill_map = {s.evidence_id: s for s in master_facts.skills}
     for i, grp in enumerate(draft.skills):
         path = f"skills[{i}]"
@@ -460,28 +762,38 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown skill group evidence_id {grp.evidence_id!r}.",
+                    message=(
+                        f"No se encontró el grupo de habilidades {grp.evidence_id!r} en tu "
+                        f"carrera ({path})."
+                    ),
                 )
             )
             continue
         _check_tags_for_track(src_grp.tags, track_tags, src_grp.evidence_id, path, violations)
         _check_text_metrics(
             grp.category,
-            extract_numeric_tokens(src_grp.category),
+            _extract_allowed_numeric_tokens(src_grp.category),
             f"{path}.category",
             violations,
+            known_skill_keys=known_skill_keys,
+            context_label=f"la categoría de habilidades «{grp.category}»",
         )
-        allowed_skills = {_norm_ws(item).lower() for item in src_grp.items if item.strip()}
+        allowed_skill_keys: set[str] = set()
+        for item in src_grp.items:
+            if item.strip():
+                allowed_skill_keys |= _expand_skill_keys(item, include_subtokens=False)
         for j, skill_item in enumerate(grp.items):
             _check_no_pii(skill_item, f"{path}.items[{j}]", violations)
-            if _norm_ws(skill_item).lower() not in allowed_skills:
+            if not _is_authorized_skill_item(skill_item, allowed_skill_keys):
+                allowed_preview = ", ".join(src_grp.items)
                 violations.append(
                     QaViolation(
                         code="UNAUTHORIZED_SKILL",
                         field_path=f"{path}.items[{j}]",
                         message=(
-                            f"Skill {skill_item!r} is not present in master_facts "
-                            f"{grp.evidence_id} ({src_grp.items})."
+                            f"La habilidad {skill_item!r} en «{src_grp.category}» no figura en tu "
+                            f"carrera ({allowed_preview}); revisá si realmente la dominás antes "
+                            "de enviar."
                         ),
                     )
                 )
@@ -498,10 +810,14 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown certification evidence_id {cert_item.evidence_id!r}.",
+                    message=(
+                        f"No se encontró la certificación {cert_item.evidence_id!r} en tu "
+                        f"carrera ({path})."
+                    ),
                 )
             )
             continue
+        cert_label = f"la certificación «{src_cert.name}»"
         _check_tags_for_track(src_cert.tags, track_tags, src_cert.evidence_id, path, violations)
         _check_translatable_or_immutable(
             cert_item.name,
@@ -509,15 +825,30 @@ def validate_tailored_cv(
             f"{path}.name",
             violations,
             allow_translation=allow_translation,
+            known_skill_keys=known_skill_keys,
+            context_label=f"nombre de {cert_label}",
         )
-        _check_immutable_pair(cert_item.issuer, src_cert.issuer, f"{path}.issuer", violations)
-        _check_immutable_pair(cert_item.date, src_cert.date, f"{path}.date", violations)
+        _check_immutable_pair(
+            cert_item.issuer,
+            src_cert.issuer,
+            f"{path}.issuer",
+            violations,
+            context_label=f"emisor de {cert_label}",
+        )
+        _check_immutable_pair(
+            cert_item.date,
+            src_cert.date,
+            f"{path}.date",
+            violations,
+            context_label=f"fecha de {cert_label}",
+        )
         _check_immutable_pair(
             cert_item.url,
             src_cert.url,
             f"{path}.url",
             violations,
             allow_blank_actual=True,
+            context_label=f"URL de {cert_label}",
         )
 
     # 7. Languages
@@ -532,16 +863,22 @@ def validate_tailored_cv(
                 QaViolation(
                     code="UNKNOWN_EVIDENCE_ID",
                     field_path=f"{path}.evidence_id",
-                    message=f"Unknown language evidence_id {lang_item.evidence_id!r}.",
+                    message=(
+                        f"No se encontró el idioma {lang_item.evidence_id!r} en tu carrera "
+                        f"({path})."
+                    ),
                 )
             )
             continue
+        lang_label = f"el idioma «{src_lang.language}»"
         _check_translatable_or_immutable(
             lang_item.language,
             src_lang.language,
             f"{path}.language",
             violations,
             allow_translation=allow_translation,
+            known_skill_keys=known_skill_keys,
+            context_label=f"nombre de {lang_label}",
         )
         _check_translatable_or_immutable(
             lang_item.proficiency,
@@ -549,13 +886,22 @@ def validate_tailored_cv(
             f"{path}.proficiency",
             violations,
             allow_translation=allow_translation,
+            known_skill_keys=known_skill_keys,
+            context_label=f"nivel de {lang_label}",
         )
 
     # 8. Copyable form answers (PII check + grounded numbers check)
     for key, val in draft.form_answers.items():
         fpath = f"form_answers.{key}"
         _check_no_pii(val, fpath, violations)
-        _check_text_metrics(val, allowed_form_numbers, fpath, violations)
+        _check_text_metrics(
+            val,
+            allowed_form_numbers,
+            fpath,
+            violations,
+            known_skill_keys=known_skill_keys,
+            context_label=f"la respuesta sugerida «{key}»",
+        )
 
     return QaGateReport(passed=len(violations) == 0, violations=violations)
 

@@ -1,6 +1,7 @@
 """Deterministic anti-hallucination CV gate and offline RenderCV PDF runner."""
 
 from app.backend.cv_engine.qa_cv_gate import (
+    HARD_BLOCK_VIOLATION_CODES,
     CvHallucinationError,
     QaGateReport,
     QaViolation,
@@ -22,6 +23,7 @@ from app.backend.cv_engine.rendercv_runner import (
 )
 
 __all__ = [
+    "HARD_BLOCK_VIOLATION_CODES",
     "CvHallucinationError",
     "PreparedCvBundle",
     "QaGateReport",

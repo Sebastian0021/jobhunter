@@ -130,7 +130,7 @@ def test_prepare_blocks_hallucinated_cv_with_422_and_writes_no_pdf(tmp_path: Pat
                 summary=[
                     TailoredTextClaim(
                         evidence_id="EVIDENCE:SUMMARY-TECH-01",
-                        text="Cut cloud costs by 99% across 500 microservices.",
+                        text="Reach me at leaked@example.org — cut cloud costs by 99%.",
                     )
                 ],
                 experience=[
@@ -160,8 +160,7 @@ def test_prepare_blocks_hallucinated_cv_with_422_and_writes_no_pdf(tmp_path: Pat
     assert res.status_code == 422
     err = res.json()
     codes = {v["code"] for v in err["violations"]}
-    assert "HALLUCINATED_METRIC" in codes
-    assert "UNAUTHORIZED_SKILL" in codes
+    assert "PII_LEAK_DETECTED" in codes
 
     expected_pdf = env.jobhunter_data_dir / "cvs" / "backend-systems" / "job_1_backend-systems.pdf"
     assert not expected_pdf.exists()
