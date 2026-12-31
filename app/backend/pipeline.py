@@ -212,9 +212,11 @@ def _upsert_job_match(
     track: TrackProfile,
     user_id: str = DEFAULT_USER_ID,
     now_utc: datetime | None = None,
+    force_prefilter_pass: bool = False,
 ) -> PrefilterResult:
     """Evaluate and upsert lexical score/breakdown without overwriting LLM evaluation columns."""
     result = evaluate_offer_for_track(offer, track, now_utc=now_utc)
+    prefilter_flag = 1 if (force_prefilter_pass or result.passed) else 0
     conn.execute(
         """
         INSERT INTO job_matches (
@@ -243,7 +245,7 @@ def _upsert_job_match(
             user_id,
             job_id,
             track.track_id,
-            1 if result.passed else 0,
+            prefilter_flag,
             result.lexical_score,
             result.breakdown.model_dump_json(),
             json.dumps(result.matched_keywords, ensure_ascii=False),
@@ -352,6 +354,7 @@ def _recalculate_lexical_scores_conn(
                     track=track,
                     user_id=user_id,
                     now_utc=now_utc,
+                    force_prefilter_pass=str(offer.external_id).startswith("manual-"),
                 )
                 updated += 1
     return updated
@@ -406,6 +409,7 @@ def recalculate_lexical_scores_for_job(
                 target_ids.append(tid)
         if not target_ids:
             return 0
+        is_manual = str(offer.external_id).startswith("manual-")
         with write_transaction(conn):
             for tid in target_ids:
                 _upsert_job_match(
@@ -415,6 +419,7 @@ def recalculate_lexical_scores_for_job(
                     track=bundle.tracks[tid],
                     user_id=user_id,
                     now_utc=now_utc,
+                    force_prefilter_pass=is_manual,
                 )
         return len(target_ids)
     finally:
@@ -724,6 +729,7 @@ def add_manual_offer(
                     track=track,
                     user_id=user_id,
                     now_utc=ref_now,
+                    force_prefilter_pass=True,
                 )
         return job_id
     finally:

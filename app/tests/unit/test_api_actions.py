@@ -105,6 +105,7 @@ def test_one_click_prepare_renders_offline_pdf_without_leaking_pii_in_json(
     assert payload["application"]["has_cv_pdf"] is True
     assert payload["cv_download_url"] == "/api/jobs/1/tracks/backend-systems/cv.pdf"
     assert len(payload["evidence_ids_used"]) > 0
+    assert payload["qa_warnings"] == []
 
     pdf_res = client.get(payload["cv_download_url"])
     assert pdf_res.status_code == 200
