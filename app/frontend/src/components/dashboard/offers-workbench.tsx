@@ -1,14 +1,13 @@
 import * as React from "react"
-import {
-  AlertTriangleIcon,
-  FileCheck2Icon,
-  InboxIcon,
-  PlusIcon,
-  SearchIcon,
-  XIcon,
-} from "lucide-react"
+import { InboxIcon, InfoIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
 
 import { ManualOfferDialog } from "@/components/dashboard/manual-offer-dialog"
+import {
+  ApplicationStatusBadge,
+  CvStatusBadges,
+  TrackColorDot,
+  UnifiedScoreBadge,
+} from "@/components/dashboard/offer-badges"
 import { OfferDossier } from "@/components/dashboard/offer-dossier"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -27,6 +26,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group"
+import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
@@ -43,7 +43,8 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { Switch } from "@/components/ui/switch"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type {
   JobDetailResponse,
   JobListItem,
@@ -51,15 +52,11 @@ import type {
   UserSummary,
 } from "@/lib/api"
 import {
-  APPLICATION_STATUS_LABELS,
+  type OffersStatusFilter,
   WORK_MODE_LABELS,
-  formatAiScoreLabel,
   formatSalaryRange,
   formatShortDate,
   formatSignedWeight,
-  gradeBadgeVariant,
-  hasCvQaWarnings,
-  statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -75,6 +72,8 @@ interface OffersWorkbenchProps {
   availableSources: string[]
   search: string
   onSearchChange: (value: string) => void
+  statusFilter: OffersStatusFilter
+  onStatusFilterChange: (value: OffersStatusFilter) => void
   sourceFilter: string
   onSourceFilterChange: (value: string) => void
   maxAgeDays: string
@@ -89,11 +88,20 @@ interface OffersWorkbenchProps {
   detailLoading: boolean
   onMutated: () => Promise<void>
   onDetailUpdated: (detail: JobDetailResponse) => void
+  onJobMovedOut?: (jobId: number) => void
   onJobRejected?: (jobId: number) => void
   onManualOfferCreated: (created: JobDetailResponse, chosenTrackId: string | null) => Promise<void>
 }
 
 const ALL_VALUE = "all"
+
+const STATUS_FILTER_ITEMS: { label: string; value: OffersStatusFilter }[] = [
+  { label: "Por postular", value: "pending" },
+  { label: "Solo nuevas", value: "new" },
+  { label: "Guardadas", value: "shortlisted" },
+  { label: "CV listo", value: "prepared" },
+  { label: "Todas (incl. postuladas)", value: "applied_all" },
+]
 
 const MAX_AGE_ITEMS = [
   { label: "Publicado: Todos", value: ALL_VALUE },
@@ -114,6 +122,8 @@ export function OffersWorkbench({
   availableSources,
   search,
   onSearchChange,
+  statusFilter,
+  onStatusFilterChange,
   sourceFilter,
   onSourceFilterChange,
   maxAgeDays,
@@ -128,11 +138,15 @@ export function OffersWorkbench({
   detailLoading,
   onMutated,
   onDetailUpdated,
+  onJobMovedOut,
   onJobRejected,
   onManualOfferCreated,
 }: OffersWorkbenchProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
   const [manualDialogOpen, setManualDialogOpen] = React.useState(false)
+
+  const cvEnabled = activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled
+  const hideMovedOut = statusFilter !== "applied_all"
 
   const handleManualCreated = async (
     created: JobDetailResponse,
@@ -158,6 +172,33 @@ export function OffersWorkbench({
       setMobileSheetOpen(true)
     }
   }
+
+  const handleMovedOut = React.useCallback(
+    (jobId: number) => {
+      onJobMovedOut?.(jobId)
+      if (items.length <= 1) {
+        setMobileSheetOpen(false)
+      }
+    },
+    [items.length, onJobMovedOut]
+  )
+
+  const renderDossier = (slot: "desktop" | "mobile") => (
+    <OfferDossier
+      key={`${slot}:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}`}
+      userId={userId}
+      user={user}
+      tracks={tracks}
+      detail={selectedDetail}
+      loading={detailLoading}
+      activeTrack={activeTrack}
+      hideMovedOut={hideMovedOut}
+      onMutated={onMutated}
+      onDetailUpdated={onDetailUpdated}
+      onJobMovedOut={handleMovedOut}
+      onJobRejected={onJobRejected ?? handleMovedOut}
+    />
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -199,6 +240,32 @@ export function OffersWorkbench({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <Field className="w-auto">
+              <FieldLabel htmlFor="status-filter" className="sr-only">
+                Estado
+              </FieldLabel>
+              <Select
+                items={STATUS_FILTER_ITEMS}
+                value={statusFilter}
+                onValueChange={(value) => {
+                  if (value) onStatusFilterChange(value as OffersStatusFilter)
+                }}
+              >
+                <SelectTrigger id="status-filter" className="w-48" aria-label="Filtrar por estado">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {STATUS_FILTER_ITEMS.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+
             <Field className="w-auto">
               <FieldLabel htmlFor="source-filter" className="sr-only">
                 Portal
@@ -255,7 +322,7 @@ export function OffersWorkbench({
               </Select>
             </Field>
 
-            <Field className="w-36">
+            <Field className="w-32">
               <FieldLabel htmlFor="min-score-filter" className="sr-only">
                 Puntaje mínimo
               </FieldLabel>
@@ -273,20 +340,36 @@ export function OffersWorkbench({
             </Field>
 
             {activeTrack && (
-              <ToggleGroup
-                size="sm"
-                variant="outline"
-                spacing={0}
-                aria-label="Filtro de preselección léxica"
-                value={[prefilterOnly ? "passed" : "all"]}
-                onValueChange={(next) => {
-                  if (next[0] === "passed") onPrefilterOnlyChange(true)
-                  if (next[0] === "all") onPrefilterOnlyChange(false)
-                }}
-              >
-                <ToggleGroupItem value="passed">Solo aptas</ToggleGroupItem>
-                <ToggleGroupItem value="all">Todas</ToggleGroupItem>
-              </ToggleGroup>
+              <div className="flex items-center gap-2 sm:ml-auto">
+                <Switch
+                  id="include-filtered-switch"
+                  checked={!prefilterOnly}
+                  onCheckedChange={(checked) => onPrefilterOnlyChange(!checked)}
+                />
+                <Label
+                  htmlFor="include-filtered-switch"
+                  className="cursor-pointer text-xs font-normal text-muted-foreground"
+                >
+                  Incluir descartadas por filtros
+                </Label>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label="Qué incluye este interruptor"
+                        className="inline-flex text-muted-foreground transition-colors hover:text-foreground"
+                      />
+                    }
+                  >
+                    <InfoIcon className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    Muestra también ofertas que no pasaron el prefiltro automático de tu perfil
+                    (ubicación, términos excluidos o puntaje mínimo).
+                  </TooltipContent>
+                </Tooltip>
+              </div>
             )}
           </div>
         </FieldGroup>
@@ -301,7 +384,12 @@ export function OffersWorkbench({
                 : `${total} ${total === 1 ? "oferta" : "ofertas"}`}
             </span>
             {activeTrack && (
-              <span className="truncate font-mono">{activeTrack.track_id}</span>
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <TrackColorDot trackId={activeTrack.track_id} color={activeTrack.color} />
+                <span className="truncate font-medium text-foreground/80">
+                  {activeTrack.display_name}
+                </span>
+              </span>
             )}
           </div>
 
@@ -320,77 +408,65 @@ export function OffersWorkbench({
                   </EmptyMedia>
                   <EmptyTitle>No hay ofertas con estos filtros</EmptyTitle>
                   <EmptyDescription>
-                    Probá ampliar la antigüedad, bajar el puntaje mínimo, ver todas las ofertas o
-                    cargar una oferta manual.
+                    Probá cambiar el filtro de estado, ampliar la antigüedad, bajar el puntaje
+                    mínimo o cargar una oferta manual.
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              {items.map(({ job, match, application }) => {
+              {items.map(({ job, match, application, is_new: isNew }) => {
                 const isSelected = job.id === selectedJobId
                 const salary = formatSalaryRange(job.salary_min, job.salary_max, job.currency)
-                const aiScoreLabel = formatAiScoreLabel(match?.score_grade, match?.score_numeric)
+                const matchedTerms = (match?.lexical_breakdown?.matched_terms ?? []).slice(0, 3)
+
                 return (
                   <button
                     key={job.id}
                     type="button"
                     onClick={() => handleChooseJob(job.id)}
                     className={cn(
-                      "flex w-full flex-col gap-2 rounded-xl border bg-card p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                      "flex w-full flex-col gap-2 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
                       isSelected
-                        ? "border-primary bg-accent/50"
-                        : "hover:border-foreground/20 hover:bg-muted/40"
+                        ? "border-primary bg-accent/55"
+                        : isNew
+                          ? "bg-card hover:border-foreground/20 hover:bg-muted/40"
+                          : "bg-card/60 hover:border-foreground/20 hover:bg-muted/40"
                     )}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate font-heading text-base font-medium text-foreground">
-                          {job.title}
-                        </span>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {job.company}
-                          {job.location ? ` · ${job.location}` : ""}
-                        </span>
-                      </div>
-                      {(aiScoreLabel || match?.lexical_score != null) && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {aiScoreLabel ? (
-                            <>
-                              <Badge
-                                variant={
-                                  match?.score_grade
-                                    ? gradeBadgeVariant(match.score_grade)
-                                    : "secondary"
-                                }
-                                className="shrink-0 font-mono"
-                              >
-                                {aiScoreLabel}
-                              </Badge>
-                              {match?.lexical_score != null && (
-                                <Badge
-                                  variant="outline"
-                                  className="shrink-0 font-mono text-muted-foreground"
-                                >
-                                  Léx {Math.round(match.lexical_score)}
-                                </Badge>
-                              )}
-                            </>
-                          ) : (
-                            match?.lexical_score != null && (
-                              <Badge variant="outline" className="shrink-0 font-mono">
-                                {Math.round(match.lexical_score)} pts
-                              </Badge>
-                            )
-                          )}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        {isNew && (
+                          <span
+                            aria-label="Oferta nueva"
+                            title="Nueva desde la última búsqueda"
+                            className="mt-1.5 size-2 shrink-0 rounded-full bg-primary"
+                          />
+                        )}
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span
+                            className={cn(
+                              "truncate font-heading text-base leading-snug",
+                              isNew || isSelected
+                                ? "font-medium text-foreground"
+                                : "font-normal text-foreground/85"
+                            )}
+                          >
+                            {job.title}
+                          </span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {job.company}
+                            {job.location ? ` · ${job.location}` : ""}
+                          </span>
                         </div>
-                      )}
+                      </div>
+                      <UnifiedScoreBadge match={match} />
                     </div>
 
-                    {(match?.lexical_breakdown?.matched_terms?.length ?? 0) > 0 && (
+                    {matchedTerms.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1">
-                        {(match?.lexical_breakdown?.matched_terms ?? []).slice(0, 3).map((hit) => (
+                        {matchedTerms.map((hit) => (
                           <Badge
                             key={`${hit.category}:${hit.term}`}
                             variant={weightBadgeVariant(hit.weight)}
@@ -403,43 +479,17 @@ export function OffersWorkbench({
                     )}
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline">{job.source_id}</Badge>
-                      {job.work_mode && (
-                        <Badge variant="outline">
-                          {WORK_MODE_LABELS[job.work_mode] ?? job.work_mode}
-                        </Badge>
+                      {application && application.status !== "new" && (
+                        <ApplicationStatusBadge status={application.status} />
                       )}
-                      {salary && <Badge variant="secondary">{salary}</Badge>}
-                      {application && (
-                        <Badge variant={statusBadgeVariant(application.status)}>
-                          {APPLICATION_STATUS_LABELS[application.status]}
-                        </Badge>
-                      )}
-                      {(activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled) &&
-                        (application?.has_cv_pdf ||
-                          Object.keys(application?.cv_variants ?? {}).length > 0) && (
-                          <Badge variant="secondary">
-                            <FileCheck2Icon data-icon="inline-start" />
-                            {Object.keys(application?.cv_variants ?? {}).length > 0
-                              ? `PDF ${Object.keys(application?.cv_variants ?? {})
-                                  .map((k) => k.toUpperCase())
-                                  .sort()
-                                  .join("/")}`
-                              : "PDF"}
-                          </Badge>
-                        )}
-                      {(activeTrack ? activeTrack.effective_cv_enabled : user.cv_enabled) &&
-                        hasCvQaWarnings(application) && (
-                          <Badge
-                            variant="outline"
-                            title="PDF con observaciones para revisar"
-                            aria-label="PDF con observaciones para revisar"
-                            className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                          >
-                            <AlertTriangleIcon data-icon="inline-start" />
-                            Revisar
-                          </Badge>
-                        )}
+                      <CvStatusBadges application={application} cvEnabled={cvEnabled} />
+                      <span className="text-[11px] text-muted-foreground">
+                        {job.source_id}
+                        {job.work_mode
+                          ? ` · ${WORK_MODE_LABELS[job.work_mode] ?? job.work_mode}`
+                          : ""}
+                        {salary ? ` · ${salary}` : ""}
+                      </span>
                       <span className="ml-auto font-mono text-[11px] text-muted-foreground">
                         {formatShortDate(job.published_at ?? job.ingested_at)}
                       </span>
@@ -452,17 +502,7 @@ export function OffersWorkbench({
         </div>
 
         <div className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
-          <OfferDossier
-            key={`desktop:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}`}
-            userId={userId}
-            user={user}
-            detail={selectedDetail}
-            loading={detailLoading}
-            activeTrack={activeTrack}
-            onMutated={onMutated}
-            onDetailUpdated={onDetailUpdated}
-            onJobRejected={onJobRejected}
-          />
+          {renderDossier("desktop")}
         </div>
       </div>
 
@@ -471,22 +511,10 @@ export function OffersWorkbench({
           <SheetHeader>
             <SheetTitle>{selectedDetail?.job.title ?? "Detalle de oferta"}</SheetTitle>
             <SheetDescription>
-              {selectedDetail?.job.company ?? "Inspección y seguimiento de postulación"}
+              {selectedDetail?.job.company ?? "Inspección y acciones de la oferta"}
             </SheetDescription>
           </SheetHeader>
-          <div className="px-4 pb-6">
-            <OfferDossier
-              key={`mobile:${userId}:${selectedDetail?.job.id ?? "none"}:${activeTrack?.track_id ?? "all"}`}
-              userId={userId}
-              user={user}
-              detail={selectedDetail}
-              loading={detailLoading}
-              activeTrack={activeTrack}
-              onMutated={onMutated}
-              onDetailUpdated={onDetailUpdated}
-              onJobRejected={onJobRejected}
-            />
-          </div>
+          <div className="px-4 pb-6">{renderDossier("mobile")}</div>
         </SheetContent>
       </Sheet>
 

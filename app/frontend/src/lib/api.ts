@@ -11,6 +11,7 @@ export type UserSummary = Schemas["UserSummary"]
 export type UsersListResponse = Schemas["UsersListResponse"]
 export type UserUpdateRequest = Schemas["UserUpdateRequest"]
 export type TrackSummary = Schemas["TrackSummary"]
+export type TrackColorKey = NonNullable<TrackSummary["color"]>
 export type JobListItem = Schemas["JobListItem"]
 export type JobsListResponse = Schemas["JobsListResponse"]
 export type JobDetailResponse = Schemas["JobDetailResponse"]
@@ -67,10 +68,14 @@ export type CertificationEntryInput = Schemas["CertificationEntryInput"]
 export type SkillGroupInput = Schemas["SkillGroupInput"]
 export type LanguageEntryInput = Schemas["LanguageEntryInput"]
 
-export type JobsQuery = NonNullable<operations["api_list_jobs_api_jobs_get"]["parameters"]["query"]>
+export type JobsQuery = NonNullable<operations["api_list_jobs_api_jobs_get"]["parameters"]["query"]> & {
+  exclude_applied?: boolean
+}
 export type UserJobsQuery = NonNullable<
   operations["api_list_user_jobs_api_users__user_id__jobs_get"]["parameters"]["query"]
->
+> & {
+  exclude_applied?: boolean
+}
 
 /** Error raised for any non-2xx response, carrying anti-hallucination violations when present. */
 export class ApiError extends Error {
