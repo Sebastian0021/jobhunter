@@ -24,7 +24,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
-import { type TrackSummary, createManualOffer } from "@/lib/api"
+import { type JobDetailResponse, type TrackSummary, createManualOffer } from "@/lib/api"
 
 interface ManualOfferDialogProps {
   open: boolean
@@ -32,7 +32,7 @@ interface ManualOfferDialogProps {
   userId: string
   tracks: TrackSummary[]
   defaultTrackId: string | null
-  onCreated: (jobId: number) => Promise<void>
+  onCreated: (created: JobDetailResponse, chosenTrackId: string | null) => Promise<void>
 }
 
 const ALL_TRACKS_VALUE = "__all__"
@@ -87,13 +87,14 @@ export function ManualOfferDialog({
     setSubmitting(true)
     setError(null)
     try {
+      const chosenTrackId = trackId === ALL_TRACKS_VALUE ? null : trackId
       const created = await createManualOffer(userId, {
         title: trimmedTitle,
         company: trimmedCompany,
         url: trimmedUrl,
         location: location.trim() || null,
         source_label: sourceLabel.trim() || "manual",
-        track_id: trackId === ALL_TRACKS_VALUE ? null : trackId,
+        track_id: chosenTrackId,
         description: description.trim(),
       })
       toast.add({
@@ -103,7 +104,7 @@ export function ManualOfferDialog({
       })
       resetForm()
       onOpenChange(false)
-      await onCreated(created.job.id)
+      await onCreated(created, chosenTrackId)
     } catch (err) {
       const msg = err instanceof Error ? err.message : "No se pudo guardar la oferta manual."
       setError(msg)

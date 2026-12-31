@@ -40,15 +40,18 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type {
   JobDetailResponse,
   JobListItem,
+  QaViolationView,
   TrackSummary,
   UserSummary,
 } from "@/lib/api"
 import {
   APPLICATION_STATUS_LABELS,
   WORK_MODE_LABELS,
+  formatAiScoreLabel,
   formatSalaryRange,
   formatShortDate,
   formatSignedWeight,
+  gradeBadgeVariant,
   statusBadgeVariant,
   weightBadgeVariant,
 } from "@/lib/format"
@@ -79,7 +82,7 @@ interface OffersWorkbenchProps {
   detailLoading: boolean
   onMutated: () => Promise<void>
   onDetailUpdated: (detail: JobDetailResponse) => void
-  onManualOfferCreated: (jobId: number) => Promise<void>
+  onManualOfferCreated: (created: JobDetailResponse, chosenTrackId: string | null) => Promise<void>
 }
 
 const ALL_VALUE = "all"
@@ -121,6 +124,45 @@ export function OffersWorkbench({
 }: OffersWorkbenchProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
   const [manualDialogOpen, setManualDialogOpen] = React.useState(false)
+  const [qaWarningsByKey, setQaWarningsByKey] = React.useState<
+    Record<string, QaViolationView[]>
+  >({})
+
+  const selectedTrackIdForQa =
+    activeTrack?.track_id ??
+    selectedDetail?.matches[0]?.track_id ??
+    selectedDetail?.applications[0]?.track_id ??
+    "all"
+  const qaWarningsKey = selectedDetail
+    ? `${userId}:${selectedDetail.job.id}:${selectedTrackIdForQa}`
+    : null
+  const currentQaWarnings = qaWarningsKey ? (qaWarningsByKey[qaWarningsKey] ?? []) : []
+
+  const handleQaWarningsChange = React.useCallback(
+    (warnings: QaViolationView[]) => {
+      if (!qaWarningsKey) return
+      setQaWarningsByKey((prev) => {
+        if (warnings.length === 0) {
+          if (!(qaWarningsKey in prev)) return prev
+          const next = { ...prev }
+          delete next[qaWarningsKey]
+          return next
+        }
+        return { ...prev, [qaWarningsKey]: warnings }
+      })
+    },
+    [qaWarningsKey]
+  )
+
+  const handleManualCreated = async (
+    created: JobDetailResponse,
+    chosenTrackId: string | null
+  ) => {
+    await onManualOfferCreated(created, chosenTrackId)
+    if (window.matchMedia("(max-width: 1023px)").matches) {
+      setMobileSheetOpen(true)
+    }
+  }
 
   const sourceSelectItems = React.useMemo(
     () => [
@@ -309,6 +351,7 @@ export function OffersWorkbench({
               {items.map(({ job, match, application }) => {
                 const isSelected = job.id === selectedJobId
                 const salary = formatSalaryRange(job.salary_min, job.salary_max, job.currency)
+                const aiScoreLabel = formatAiScoreLabel(match?.score_grade, match?.score_numeric)
                 return (
                   <button
                     key={job.id}
@@ -331,10 +374,37 @@ export function OffersWorkbench({
                           {job.location ? ` · ${job.location}` : ""}
                         </span>
                       </div>
-                      {match?.lexical_score != null && (
-                        <Badge variant="outline" className="shrink-0 font-mono">
-                          {Math.round(match.lexical_score)} pts
-                        </Badge>
+                      {(aiScoreLabel || match?.lexical_score != null) && (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {aiScoreLabel ? (
+                            <>
+                              <Badge
+                                variant={
+                                  match?.score_grade
+                                    ? gradeBadgeVariant(match.score_grade)
+                                    : "secondary"
+                                }
+                                className="shrink-0 font-mono"
+                              >
+                                {aiScoreLabel}
+                              </Badge>
+                              {match?.lexical_score != null && (
+                                <Badge
+                                  variant="outline"
+                                  className="shrink-0 font-mono text-muted-foreground"
+                                >
+                                  Léx {Math.round(match.lexical_score)}
+                                </Badge>
+                              )}
+                            </>
+                          ) : (
+                            match?.lexical_score != null && (
+                              <Badge variant="outline" className="shrink-0 font-mono">
+                                {Math.round(match.lexical_score)} pts
+                              </Badge>
+                            )
+                          )}
+                        </div>
                       )}
                     </div>
 
@@ -397,6 +467,8 @@ export function OffersWorkbench({
             detail={selectedDetail}
             loading={detailLoading}
             activeTrack={activeTrack}
+            qaWarnings={currentQaWarnings}
+            onQaWarningsChange={handleQaWarningsChange}
             onMutated={onMutated}
             onDetailUpdated={onDetailUpdated}
           />
@@ -419,6 +491,8 @@ export function OffersWorkbench({
               detail={selectedDetail}
               loading={detailLoading}
               activeTrack={activeTrack}
+              qaWarnings={currentQaWarnings}
+              onQaWarningsChange={handleQaWarningsChange}
               onMutated={onMutated}
               onDetailUpdated={onDetailUpdated}
             />
@@ -432,7 +506,7 @@ export function OffersWorkbench({
         userId={userId}
         tracks={tracks}
         defaultTrackId={activeTrack?.track_id ?? null}
-        onCreated={onManualOfferCreated}
+        onCreated={handleManualCreated}
       />
     </div>
   )

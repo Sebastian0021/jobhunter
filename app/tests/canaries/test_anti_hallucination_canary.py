@@ -192,6 +192,7 @@ def test_canary_blocks_every_hallucination_vector_without_creating_pdf_or_db_row
             pii=PiiSettings(_env_file=None, CANDIDATE_FULL_NAME="Canary Candidate"),
             client=client,
             output_dir=cv_output_dir,
+            strict_qa=True,
         )
 
     assert any(v.code == expected_code for v in exc_info.value.violations)
