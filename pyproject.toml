@@ -1,6 +1,6 @@
 [project]
 name = "job-hunter"
-version = "0.9.1"
+version = "0.10.0"
 description = "Self-hosted human-in-the-loop multi-profile job search, anti-hallucination CV tailoring, and application tracking platform."
 requires-python = ">=3.12"
 dependencies = [

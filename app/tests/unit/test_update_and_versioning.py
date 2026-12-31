@@ -655,10 +655,10 @@ def test_run_staging_script_isolates_data_and_copies_safely(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_pyproject_version_is_semver_0_9_1() -> None:
+def test_pyproject_version_is_semver_0_10_0() -> None:
     version = get_project_version(REPO_ROOT / "pyproject.toml")
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"Expected clean SemVer, got {version!r}"
-    assert version == "0.9.1"
+    assert version == "0.10.0"
 
 
 def test_health_endpoint_exposes_project_version(tmp_path: Path) -> None:
@@ -683,12 +683,20 @@ def test_root_changelog_has_non_empty_section_for_current_version() -> None:
     changelog_path = REPO_ROOT / "CHANGELOG.md"
     assert changelog_path.is_file(), "CHANGELOG.md must exist at repository root"
     current_version = get_project_version(REPO_ROOT / "pyproject.toml")
+    assert current_version == "0.10.0"
+
     section = extract_changelog_section(changelog_path, current_version)
     assert section, f"CHANGELOG.md is missing section for {current_version}"
     assert "### Agregado" in section
+    assert "### Cambiado" in section
+    assert "### Corregido" in section
     assert "### Notas de migración" in section
     assert "### Added" not in section
     assert "### Migration Notes" not in section
+
+    # 0.9.1 was never published and must be cleanly consolidated into 0.10.0
+    assert extract_changelog_section(changelog_path, "0.9.1") == ""
+    assert "## [0.9.1]" not in changelog_path.read_text(encoding="utf-8")
 
     unreleased = extract_changelog_section(changelog_path, "unreleased")
     assert "## [Sin publicar]" in unreleased
