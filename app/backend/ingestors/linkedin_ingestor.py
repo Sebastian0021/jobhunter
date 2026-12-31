@@ -15,7 +15,7 @@ from app.backend.ingestors.html_common import (
     build_browser_headers,
     clean_offer_url,
     extract_job_posting_description,
-    fetch_html_content,
+    fetch_html_with_status,
     iter_linked_enabled_tracks,
     parse_relative_date,
     resolve_portal_query_locations,
@@ -145,7 +145,26 @@ class LinkedInGuestIngestor(BaseIngestor):
             published_at=published_at,
         )
 
+    def _retry_params(self) -> tuple[int, float, float, int]:
+        max_retries = max(0, int(self.config.params.get("max_retries", 3)))
+        retry_backoff_seconds = max(
+            0.0, float(self.config.params.get("retry_backoff_seconds", 8.0))
+        )
+        max_retry_after_seconds = max(
+            0.0, float(self.config.params.get("max_retry_after_seconds", 60.0))
+        )
+        max_consecutive_rate_limits = max(
+            1, int(self.config.params.get("max_consecutive_rate_limits", 3))
+        )
+        return (
+            max_retries,
+            retry_backoff_seconds,
+            max_retry_after_seconds,
+            max_consecutive_rate_limits,
+        )
+
     def fetch(self) -> list[JobOffer]:
+        self.last_run_warning = None
         pairs = resolve_portal_query_locations(
             self.config,
             self.active_tracks,
@@ -159,10 +178,20 @@ class LinkedInGuestIngestor(BaseIngestor):
         max_pages = max(1, int(self.config.params.get("max_pages", 2)))
         min_delay = float(self.config.params.get("min_delay", 2.0))
         max_delay = float(self.config.params.get("max_delay", 5.0))
+        (
+            max_retries,
+            retry_backoff_seconds,
+            max_retry_after_seconds,
+            max_consecutive_rate_limits,
+        ) = self._retry_params()
         max_age_days = self._resolve_max_age_days()
 
         offers: list[JobOffer] = []
         seen_ids: set[str] = set()
+        total_queries = len(pairs)
+        rate_limited_queries = 0
+        consecutive_rate_limits = 0
+        aborted_early = False
 
         with httpx.Client(
             headers=self._headers(),
@@ -171,6 +200,8 @@ class LinkedInGuestIngestor(BaseIngestor):
             follow_redirects=True,
         ) as client:
             for keywords, location in pairs:
+                if aborted_early:
+                    break
                 for page in range(max_pages):
                     query_params: dict[str, str | int] = {
                         "keywords": keywords,
@@ -181,16 +212,26 @@ class LinkedInGuestIngestor(BaseIngestor):
                     if max_age_days is not None:
                         query_params["f_TPR"] = f"r{max_age_days * _SECONDS_PER_DAY}"
                     url = f"{base_url}?{urlencode(query_params)}"
-                    content = fetch_html_content(
+                    result = fetch_html_with_status(
                         client,
                         url,
                         min_delay=min_delay,
                         max_delay=max_delay,
+                        max_retries=max_retries,
+                        retry_backoff_seconds=retry_backoff_seconds,
+                        max_retry_after_seconds=max_retry_after_seconds,
                         sleep_fn=self._sleep_fn,
                     )
-                    if content is None:
+                    if result.rate_limited:
+                        rate_limited_queries += 1
+                        consecutive_rate_limits += 1
+                        if consecutive_rate_limits >= max_consecutive_rate_limits:
+                            aborted_early = True
                         break
-                    soup = BeautifulSoup(content, "html.parser")
+                    if result.content is None:
+                        break
+                    consecutive_rate_limits = 0
+                    soup = BeautifulSoup(result.content, "html.parser")
                     cards = soup.find_all("div", class_="base-search-card")
                     if not cards:
                         break
@@ -203,6 +244,19 @@ class LinkedInGuestIngestor(BaseIngestor):
                     if len(cards) < _JOBS_PER_PAGE_THRESHOLD:
                         break
 
+        if rate_limited_queries > 0:
+            if aborted_early:
+                self.last_run_warning = (
+                    f"LinkedIn limitó {rate_limited_queries} de {total_queries} consultas "
+                    f"(HTTP 429); se interrumpió temprano tras {consecutive_rate_limits} "
+                    "bloqueos consecutivos."
+                )
+            else:
+                self.last_run_warning = (
+                    f"LinkedIn limitó {rate_limited_queries} de {total_queries} consultas "
+                    "(HTTP 429)."
+                )
+
         return offers
 
     def fetch_detail(self, url: str) -> str | None:
@@ -212,22 +266,26 @@ class LinkedInGuestIngestor(BaseIngestor):
         detail_url = f"{self._detail_base_url()}/{job_id}"
         min_delay = float(self.config.params.get("min_delay", 2.0))
         max_delay = float(self.config.params.get("max_delay", 5.0))
+        max_retries, retry_backoff_seconds, max_retry_after_seconds, _ = self._retry_params()
         with httpx.Client(
             headers=self._headers(),
             timeout=self._timeout(),
             transport=self._transport,
             follow_redirects=True,
         ) as client:
-            content = fetch_html_content(
+            result = fetch_html_with_status(
                 client,
                 detail_url,
                 min_delay=min_delay,
                 max_delay=max_delay,
+                max_retries=min(max_retries, 2),
+                retry_backoff_seconds=retry_backoff_seconds,
+                max_retry_after_seconds=max_retry_after_seconds,
                 sleep_fn=self._sleep_fn,
             )
-        if content is None:
+        if result.content is None:
             return None
-        soup = BeautifulSoup(content, "html.parser")
+        soup = BeautifulSoup(result.content, "html.parser")
         markup = soup.select_one(".show-more-less-html__markup")
         if markup:
             cleaned = strip_html_to_text(str(markup))
