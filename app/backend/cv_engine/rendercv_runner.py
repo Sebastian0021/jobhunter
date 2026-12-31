@@ -25,7 +25,14 @@ from rendercv.schema.models.cv.social_network import SocialNetwork, available_so
 from rendercv.schema.models.design.built_in_design import available_themes
 from rendercv.schema.models.locale.locale import available_locales
 
-from app.backend.cv_engine.qa_cv_gate import assert_tailored_cv_valid, load_draft_facts_and_track
+from app.backend.cv_engine.qa_cv_gate import (
+    HARD_BLOCK_VIOLATION_CODES,
+    CvHallucinationError,
+    QaViolation,
+    assert_tailored_cv_valid,
+    load_draft_facts_and_track,
+    validate_tailored_cv,
+)
 from app.backend.llm.hermes_client import (
     HermesClient,
     _mock_tailor_cv,
@@ -173,6 +180,7 @@ class RenderedCvArtifact:
     form_answers: dict[str, str]
     evidence_ids_used: list[str]
     page_count: int = 1
+    qa_warnings: list[QaViolation] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -183,6 +191,7 @@ class PreparedCvBundle:
     evidence_ids_used: list[str]
     page_count: int = 1
     variants: dict[str, RenderedCvArtifact] = field(default_factory=dict)
+    qa_warnings: list[QaViolation] = field(default_factory=list)
 
     @property
     def page_counts(self) -> dict[str, int]:
@@ -742,17 +751,31 @@ def render_validated_cv_pdf(
     default_locale: str = "",
     target_language: Literal["es", "en"] | None = None,
     allow_translation: bool = False,
+    strict_qa: bool = True,
     yaml_audit_path: Path | None = None,
     timeout_seconds: int = 120,
 ) -> RenderedCvArtifact:
-    """Enforce qa_cv_gate fail-closed, then render PDF offline with max_pages compaction."""
-    # Mandatory fail-closed gate: raises CvHallucinationError BEFORE touching disk or RenderCV
-    assert_tailored_cv_valid(
-        draft,
-        master_facts,
-        track,
-        allow_translation=allow_translation,
-    )
+    """Enforce qa_cv_gate (strict fail-closed or non-blocking warnings), then render PDF offline."""
+    qa_warnings: list[QaViolation] = []
+    if strict_qa:
+        # Mandatory fail-closed gate: raises CvHallucinationError BEFORE touching disk or RenderCV
+        assert_tailored_cv_valid(
+            draft,
+            master_facts,
+            track,
+            allow_translation=allow_translation,
+        )
+    else:
+        report = validate_tailored_cv(
+            draft,
+            master_facts,
+            track,
+            allow_translation=allow_translation,
+        )
+        hard_blocks = [v for v in report.violations if v.code in HARD_BLOCK_VIOLATION_CODES]
+        if hard_blocks:
+            raise CvHallucinationError(hard_blocks)
+        qa_warnings = [v for v in report.violations if v.code not in HARD_BLOCK_VIOLATION_CODES]
 
     resolved_pii, effective_contact = _resolve_pii_and_contact(pii, contact)
     cli_pii_args, fallback_custom_connections = _prepare_safe_rendercv_pii(resolved_pii)
@@ -806,6 +829,7 @@ def render_validated_cv_pdf(
         form_answers=dict(draft.form_answers),
         evidence_ids_used=_collect_draft_evidence_ids(draft),
         page_count=page_count,
+        qa_warnings=qa_warnings,
     )
 
 
@@ -887,6 +911,7 @@ def prepare_tailored_cv_for_job(
     client: HermesClient | None = None,
     output_dir: Path | None = None,
     allow_translation: bool | None = None,
+    strict_qa: bool = False,
 ) -> PreparedCvBundle:
     """Tailor CV via Hermes (outside DB tx), pass QA gate, render ES/EN PDFs, save state."""
     track = bundle.tracks.get(track_id)
@@ -958,6 +983,7 @@ def prepare_tailored_cv_for_job(
                 default_locale=bundle.config.app.default_locale,
                 target_language=lang,
                 allow_translation=effective_allow_translation,
+                strict_qa=strict_qa,
             )
 
         primary_lang = target_languages[0]
@@ -1013,6 +1039,12 @@ def prepare_tailored_cv_for_job(
                     now,
                 ),
             )
+        dedup_warnings_map: dict[tuple[str, str, str], QaViolation] = {}
+        for art in variants.values():
+            for warn in art.qa_warnings:
+                dedup_warnings_map.setdefault((warn.code, warn.field_path, warn.message), warn)
+        merged_warnings = [dedup_warnings_map[key] for key in sorted(dedup_warnings_map.keys())]
+
         return PreparedCvBundle(
             track_id=track.track_id,
             pdf_path=primary_artifact.pdf_path,
@@ -1020,6 +1052,7 @@ def prepare_tailored_cv_for_job(
             evidence_ids_used=list(primary_artifact.evidence_ids_used),
             page_count=primary_artifact.page_count,
             variants=variants,
+            qa_warnings=merged_warnings,
         )
     finally:
         conn.close()
