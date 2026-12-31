@@ -9,6 +9,7 @@ import {
   SlidersHorizontalIcon,
 } from "lucide-react"
 
+import { AiSettingsDialog } from "@/components/ai/ai-settings-dialog"
 import { CareerBankEditor } from "@/components/dashboard/career-bank-editor"
 import {
   IngestLaunchDialog,
@@ -57,6 +58,7 @@ import {
   fetchUserTracks,
   fetchUsers,
 } from "@/lib/api"
+import { fetchUserAiSettings } from "@/lib/ai-api"
 import type { OffersStatusFilter } from "@/lib/format"
 
 type ActiveTab = "offers" | "kanban" | "scoring" | "career" | "scrapers"
@@ -136,6 +138,8 @@ export function App() {
   const [ingestDialogOpen, setIngestDialogOpen] = React.useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = React.useState(false)
   const [updateAvailable, setUpdateAvailable] = React.useState(false)
+  const [aiDialogOpen, setAiDialogOpen] = React.useState(false)
+  const [aiNativeActive, setAiNativeActive] = React.useState(false)
   const allowSelectionFallbackRef = React.useRef(false)
 
   const activeUser = React.useMemo(
@@ -180,6 +184,13 @@ export function App() {
     activeUserId && selectedJobId != null
       ? `${activeUserId}:${selectedJobId}:${selectedTrackId ?? "all"}`
       : null
+
+  React.useEffect(() => {
+    if (!activeUserId) { setAiNativeActive(false); return }
+    let cancelled = false
+    fetchUserAiSettings(activeUserId).then((v) => !cancelled && setAiNativeActive(v.active_engine === "native")).catch(() => !cancelled && setAiNativeActive(false))
+    return () => { cancelled = true }
+  }, [activeUserId])
 
   React.useEffect(() => {
     let cancelled = false
@@ -511,6 +522,8 @@ export function App() {
             onOpenScrapersTab={() => setActiveTab("scrapers")}
             updateAvailable={updateAvailable}
             onOpenUpdateDialog={() => setUpdateDialogOpen(true)}
+            aiNativeActive={aiNativeActive}
+            onOpenAiSettings={() => setAiDialogOpen(true)}
             searchSlot={
               <Button
                 type="button"
@@ -542,6 +555,7 @@ export function App() {
               onOpenChange={setUpdateDialogOpen}
               onCheckCompleted={(result) => setUpdateAvailable(result.update_available)}
             />
+            <AiSettingsDialog open={aiDialogOpen} onOpenChange={setAiDialogOpen} userId={activeUser.user_id} onStatusChanged={(view) => setAiNativeActive(view.active_engine === "native")} />
             <IngestLaunchDialog
               open={ingestDialogOpen}
               onOpenChange={setIngestDialogOpen}

@@ -6,6 +6,7 @@ import {
   MonitorIcon,
   MoonIcon,
   RefreshCwIcon,
+  SparklesIcon,
   SunIcon,
   UsersIcon,
 } from "lucide-react"
@@ -40,6 +41,8 @@ interface TopBarProps {
   onOpenScrapersTab: () => void
   updateAvailable?: boolean
   onOpenUpdateDialog?: () => void
+  aiNativeActive?: boolean
+  onOpenAiSettings?: () => void
   /** Slot para el botón principal "Buscar ofertas" con progreso en vivo (SSE). */
   searchSlot?: React.ReactNode
 }
@@ -61,6 +64,8 @@ export function TopBar({
   onOpenScrapersTab,
   updateAvailable = false,
   onOpenUpdateDialog,
+  aiNativeActive = false,
+  onOpenAiSettings,
   searchSlot,
 }: TopBarProps) {
   const { theme, setTheme } = useTheme()
@@ -190,6 +195,14 @@ export function TopBar({
             <ActivityIcon data-icon="inline-start" />
             <Badge variant={healthVariant}>{healthLabel}</Badge>
           </Button>
+
+          {onOpenAiSettings && (
+            <Button type="button" size="sm" variant="outline" onClick={onOpenAiSettings} aria-label="Configurar IA">
+              <SparklesIcon data-icon="inline-start" />
+              <span className="hidden sm:inline">Configurar IA</span>
+              <span className={aiNativeActive ? "size-2 rounded-full bg-emerald-500" : "size-2 rounded-full bg-muted-foreground/40"} aria-hidden="true" />
+            </Button>
+          )}
 
           {onOpenUpdateDialog && (
             <Button

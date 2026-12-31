@@ -106,7 +106,7 @@ function toQueryString(query: Record<string, unknown> | undefined): string {
   return encoded ? `?${encoded}` : ""
 }
 
-async function request<T>(
+export async function request<T>(
   method: "GET" | "POST" | "PUT",
   path: string,
   options: { query?: Record<string, unknown>; body?: unknown } = {}
