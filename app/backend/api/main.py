@@ -10,7 +10,10 @@ from typing import Annotated, Literal
 from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from app.backend.ai.config import AiConnectionTestResult, AiExecutionError, UserAiSettings
+from app.backend.ai.resolver import LlmClientProtocol, resolve_llm_client
 from app.backend.api.ingest_runner import IngestAlreadyRunningError, IngestJobManager
+from app.backend.api.routers.ai_settings import build_ai_settings_router
 from app.backend.api.schemas import (
     ApplicationsListResponse,
     ApplicationUpdateRequest,
@@ -83,7 +86,7 @@ from app.backend.api.update_manager import (
 from app.backend.cv_engine.qa_cv_gate import CvHallucinationError
 from app.backend.cv_engine.rendercv_runner import RenderCvExecutionError
 from app.backend.ingestors import IngestorRegistry
-from app.backend.llm.hermes_client import HermesClient, HermesExecutionError, LlmPolicyError
+from app.backend.llm.hermes_client import HermesExecutionError, LlmPolicyError
 from app.hermes.profiles import PiiViolationError
 from app.shared.config import (
     EnvSettings,
@@ -122,7 +125,7 @@ def _http_errors() -> Iterator[None]:
         UpdateBlockedError,
     ) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except (HermesExecutionError, RenderCvExecutionError) as exc:
+    except (HermesExecutionError, AiExecutionError, RenderCvExecutionError) as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
@@ -139,7 +142,8 @@ def create_app(
     env: EnvSettings | None = None,
     *,
     pii: PiiSettings | None = None,
-    client_factory: Callable[[RuntimeBundle], HermesClient] | None = None,
+    client_factory: Callable[[RuntimeBundle], LlmClientProtocol] | None = None,
+    ai_connection_tester: Callable[[UserAiSettings, str], AiConnectionTestResult] | None = None,
     ingest_manager: IngestJobManager | None = None,
     ingestor_registry: IngestorRegistry | None = None,
     frontend_dist_dir: Path | None = None,
@@ -163,10 +167,10 @@ def create_app(
             return load_user_bundle(_env(), user_id=user_id)
         return load_runtime_bundle(_env())
 
-    def _client(bundle: RuntimeBundle) -> HermesClient:
+    def _client(bundle: RuntimeBundle) -> LlmClientProtocol:
         if client_factory is not None:
             return client_factory(bundle)
-        return HermesClient.from_bundle(bundle)
+        return resolve_llm_client(bundle)
 
     def _pdf_response(
         bundle: RuntimeBundle,
@@ -850,6 +854,13 @@ def create_app(
             return upsert_application_for_job(
                 _bundle(), job_id=job_id, track_id=track_id, update=payload
             )
+
+    fastapi_app.include_router(
+        build_ai_settings_router(
+            lambda uid: _bundle(uid),
+            connection_tester=ai_connection_tester,
+        )
+    )
 
     @fastapi_app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa_or_static(full_path: str) -> FileResponse:
