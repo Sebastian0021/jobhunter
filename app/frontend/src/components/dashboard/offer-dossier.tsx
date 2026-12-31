@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  AlertTriangleIcon,
   BanIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
@@ -68,6 +69,7 @@ import {
   APPLICATION_STATUS_LABELS,
   CV_LANGUAGE_LABELS,
   WORK_MODE_LABELS,
+  formatAiScoreLabel,
   formatAnswerLabel,
   formatSalaryRange,
   formatShortDate,
@@ -85,6 +87,8 @@ interface OfferDossierProps {
   detail: JobDetailResponse | null
   loading: boolean
   activeTrack: TrackSummary | null
+  qaWarnings?: QaViolationView[]
+  onQaWarningsChange?: (warnings: QaViolationView[]) => void
   onMutated: () => Promise<void>
   onDetailUpdated?: (detail: JobDetailResponse) => void
 }
@@ -97,6 +101,8 @@ export function OfferDossier({
   detail,
   loading,
   activeTrack,
+  qaWarnings = [],
+  onQaWarningsChange,
   onMutated,
   onDetailUpdated,
 }: OfferDossierProps) {
@@ -127,7 +133,11 @@ export function OfferDossier({
   const [confirmReject, setConfirmReject] = React.useState(false)
   const [cvLanguage, setCvLanguage] = React.useState<CvLanguageOption>(defaultCvLanguage)
   const [advancedOpen, setAdvancedOpen] = React.useState(() =>
-    Boolean(currentApp?.has_cv_pdf || Object.keys(currentApp?.cv_variants ?? {}).length > 0)
+    Boolean(
+      currentApp?.has_cv_pdf ||
+        Object.keys(currentApp?.cv_variants ?? {}).length > 0 ||
+        qaWarnings.length > 0
+    )
   )
   const [notes, setNotes] = React.useState(() => currentApp?.notes ?? "")
   const [statusValue, setStatusValue] = React.useState<ApplicationStatus>(
@@ -296,20 +306,34 @@ export function OfferDossier({
     if (!trackId) return
     setPreparing(true)
     setQaViolations([])
+    onQaWarningsChange?.([])
     setActionError(null)
     try {
       const result = await prepareUserJobCv(userId, job.id, trackId, cvLanguage)
+      const warnings = result.qa_warnings ?? []
+      onQaWarningsChange?.(warnings)
       setEvidenceCount(result.evidence_ids_used.length)
       const pageSummary = Object.entries(result.page_counts ?? {})
         .map(([lang, pages]) => `${lang.toUpperCase()} (${pages} pág.)`)
         .join(" · ")
-      toast.add({
-        title: "CV verificado y listo para descargar",
-        description: pageSummary
-          ? `${pageSummary} — ${result.evidence_ids_used.length} evidencias validadas.`
-          : `${result.evidence_ids_used.length} evidencias validadas sin alucinaciones.`,
-        type: "success",
-      })
+      if (warnings.length > 0) {
+        const warnCount = warnings.length
+        toast.add({
+          title: "PDF generado con observaciones",
+          description: pageSummary
+            ? `${pageSummary} — Revisá ${warnCount} ${warnCount === 1 ? "advertencia" : "advertencias"} antes de enviar.`
+            : `Revisá ${warnCount} ${warnCount === 1 ? "advertencia" : "advertencias"} antes de enviar.`,
+          type: "warning",
+        })
+      } else {
+        toast.add({
+          title: "CV verificado y listo para descargar",
+          description: pageSummary
+            ? `${pageSummary} — ${result.evidence_ids_used.length} evidencias validadas.`
+            : `${result.evidence_ids_used.length} evidencias validadas sin alucinaciones.`,
+          type: "success",
+        })
+      }
       await onMutated()
     } catch (err) {
       if (err instanceof ApiError && err.status === 422 && err.violations.length > 0) {
@@ -360,6 +384,7 @@ export function OfferDossier({
   const formAnswerEntries = Object.entries(currentApp?.form_answers ?? {}).filter(
     ([, val]) => val.trim().length > 0
   )
+  const aiScoreLabel = formatAiScoreLabel(currentMatch?.score_grade, currentMatch?.score_numeric)
 
   return (
     <Card>
@@ -385,11 +410,31 @@ export function OfferDossier({
             </CardDescription>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {currentMatch?.lexical_score != null && (
-              <Badge variant="outline" className="font-mono">
-                {Math.round(currentMatch.lexical_score)} pts
-              </Badge>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {aiScoreLabel ? (
+              <>
+                <Badge
+                  variant={
+                    currentMatch?.score_grade
+                      ? gradeBadgeVariant(currentMatch.score_grade)
+                      : "secondary"
+                  }
+                  className="font-mono"
+                >
+                  {aiScoreLabel}
+                </Badge>
+                {currentMatch?.lexical_score != null && (
+                  <Badge variant="outline" className="font-mono text-muted-foreground">
+                    Léx {Math.round(currentMatch.lexical_score)}
+                  </Badge>
+                )}
+              </>
+            ) : (
+              currentMatch?.lexical_score != null && (
+                <Badge variant="outline" className="font-mono">
+                  {Math.round(currentMatch.lexical_score)} pts
+                </Badge>
+              )
             )}
             {currentApp && (
               <Badge variant={statusBadgeVariant(currentApp.status)}>
@@ -644,9 +689,16 @@ export function OfferDossier({
               <span className="flex items-center gap-2">
                 <SparklesIcon className="size-4 text-muted-foreground" aria-hidden="true" />
                 CV PDF y evaluación IA (opcional)
-                {currentMatch?.score_grade && (
-                  <Badge variant={gradeBadgeVariant(currentMatch.score_grade)} className="font-mono">
-                    IA {currentMatch.score_grade}
+                {aiScoreLabel && (
+                  <Badge
+                    variant={
+                      currentMatch?.score_grade
+                        ? gradeBadgeVariant(currentMatch.score_grade)
+                        : "secondary"
+                    }
+                    className="font-mono"
+                  >
+                    {aiScoreLabel}
                   </Badge>
                 )}
               </span>
@@ -731,6 +783,55 @@ export function OfferDossier({
                     </Button>
                   ))}
                 </div>
+
+                {preparing && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-start gap-2.5 rounded-lg border bg-background px-3 py-2.5 text-xs"
+                  >
+                    <Spinner className="mt-0.5 shrink-0 text-primary" />
+                    <div className="flex flex-col gap-0.5">
+                      <span className="font-medium text-foreground">
+                        Generando CV ({CV_LANGUAGE_LABELS[cvLanguage]})
+                      </span>
+                      <span className="text-muted-foreground">
+                        Redactando borrador ATS con IA → Validando contra Mi Carrera → Compilando
+                        PDF offline...
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {qaWarnings.length > 0 && (
+                  <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400">
+                    <AlertTriangleIcon />
+                    <AlertTitle>PDF generado — revisar antes de enviar</AlertTitle>
+                    <AlertDescription className="text-amber-950/90 dark:text-amber-100/90">
+                      <div className="flex flex-col gap-1.5 pt-1">
+                        <p>
+                          El CV se compiló correctamente, pero detectamos{" "}
+                          {qaWarnings.length === 1
+                            ? "una observación"
+                            : `${qaWarnings.length} observaciones`}{" "}
+                          para verificar antes de postularte:
+                        </p>
+                        <ul className="flex list-disc flex-col gap-1 pl-4">
+                          {qaWarnings.map((violation, index) => (
+                            <li key={`${violation.code}-${index}`} className="text-xs leading-relaxed">
+                              <span>{violation.message}</span>
+                              {violation.field_path && (
+                                <span className="ml-1.5 font-mono text-[11px] opacity-75">
+                                  ({violation.field_path})
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                )}
 
                 {qaViolations.length > 0 && (
                   <Alert variant="destructive">

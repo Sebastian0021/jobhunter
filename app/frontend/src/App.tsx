@@ -312,10 +312,25 @@ export function App() {
     setRefreshTick((tick) => tick + 1)
   }, [])
 
-  const handleManualOfferCreated = React.useCallback(async (jobId: number) => {
-    setSelectedJobId(jobId)
-    setRefreshTick((tick) => tick + 1)
-  }, [])
+  const handleManualOfferCreated = React.useCallback(
+    async (created: JobDetailResponse, chosenTrackId: string | null) => {
+      const nextTrackId = chosenTrackId ?? selectedTrackId
+      if (chosenTrackId && chosenTrackId !== selectedTrackId) {
+        setSelectedTrackId(chosenTrackId)
+      }
+      setSearch("")
+      setMinLexicalScore("")
+      setSourceFilter("all")
+      setMaxAgeDays("all")
+      setSelectedJobId(created.job.id)
+      if (activeUser) {
+        const nextKey = `${activeUser.user_id}:${created.job.id}:${nextTrackId ?? "all"}`
+        setDetailState({ key: nextKey, data: created })
+      }
+      setRefreshTick((tick) => tick + 1)
+    },
+    [activeUser, selectedTrackId]
+  )
 
   const handleDetailUpdated = React.useCallback(
     (updatedDetail: JobDetailResponse) => {
