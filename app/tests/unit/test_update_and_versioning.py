@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,10 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -650,10 +655,10 @@ def test_run_staging_script_isolates_data_and_copies_safely(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_pyproject_version_is_semver_0_9_1() -> None:
+def test_pyproject_version_is_semver_0_10_0() -> None:
     version = get_project_version(REPO_ROOT / "pyproject.toml")
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"Expected clean SemVer, got {version!r}"
-    assert version == "0.9.1"
+    assert version == "0.10.0"
 
 
 def test_health_endpoint_exposes_project_version(tmp_path: Path) -> None:
@@ -678,12 +683,20 @@ def test_root_changelog_has_non_empty_section_for_current_version() -> None:
     changelog_path = REPO_ROOT / "CHANGELOG.md"
     assert changelog_path.is_file(), "CHANGELOG.md must exist at repository root"
     current_version = get_project_version(REPO_ROOT / "pyproject.toml")
+    assert current_version == "0.10.0"
+
     section = extract_changelog_section(changelog_path, current_version)
     assert section, f"CHANGELOG.md is missing section for {current_version}"
     assert "### Agregado" in section
+    assert "### Cambiado" in section
+    assert "### Corregido" in section
     assert "### Notas de migración" in section
     assert "### Added" not in section
     assert "### Migration Notes" not in section
+
+    # 0.9.1 was never published and must be cleanly consolidated into 0.10.0
+    assert extract_changelog_section(changelog_path, "0.9.1") == ""
+    assert "## [0.9.1]" not in changelog_path.read_text(encoding="utf-8")
 
     unreleased = extract_changelog_section(changelog_path, "unreleased")
     assert "## [Sin publicar]" in unreleased
@@ -706,3 +719,228 @@ def test_extract_changelog_section_supports_sin_publicar(tmp_path: Path) -> None
     assert "Cambio pendiente." in section_en
     assert "Ajuste menor." not in section_en
     assert section_es == section_en
+
+
+# ---------------------------------------------------------------------------
+# Auto-restart and /health.version verification tests for scripts/update.sh
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _mock_health_server(
+    status: int = 200,
+    payload: dict[str, Any] | None = None,
+) -> Iterator[str]:
+    """Start a local ephemeral HTTP server exposing /health and yield its URL."""
+    body = json.dumps(payload or {"status": "ok"}).encode("utf-8")
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path != "/health":
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}/health"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def _setup_patch_update_fixture(
+    tmp_path: Path,
+    *,
+    initial_version: str = "0.9.0",
+    target_version: str = "0.9.1",
+) -> tuple[Path, str, str, dict[str, str]]:
+    _, author_repo, clone_repo = _init_local_git_pair(tmp_path, initial_version)
+    data_dir, db_path, env_path = _create_private_fixture(clone_repo)
+    before_head = _git(clone_repo, "rev-parse", "HEAD")
+    target_head = _push_release_commit(
+        author_repo,
+        target_version,
+        f"## [{target_version}] - 2026-12-31\n\n### Corregido\n- Ajuste de prueba.",
+    )
+    env = os.environ.copy()
+    env["JOBHUNTER_PYTHON_BIN"] = sys.executable
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    env["JOBHUNTER_DATA_DIR"] = str(data_dir)
+    env["JOBHUNTER_DB_PATH"] = str(db_path)
+    env["JOBHUNTER_ENV_FILE"] = str(env_path)
+    env["JOBHUNTER_UPDATE_SMOKE_CMD"] = "true"
+    env["JOBHUNTER_HEALTH_TIMEOUT"] = "3"
+    env["JOBHUNTER_HEALTH_INTERVAL"] = "0.1"
+    return clone_repo, before_head, target_head, env
+
+
+def test_update_script_auto_restarts_and_verifies_health_version(tmp_path: Path) -> None:
+    clone_repo, _, target_head, env = _setup_patch_update_fixture(tmp_path)
+    marker = tmp_path / "restarted.marker"
+    env["JOBHUNTER_RESTART_CMD"] = f'printf "restarted" > "{marker}"'
+
+    with _mock_health_server(200, {"status": "ok", "version": "0.9.1"}) as health_url:
+        result = subprocess.run(
+            [
+                str(clone_repo / "scripts" / "update.sh"),
+                "--yes",
+                "--branch",
+                "main",
+                "--skip-deps",
+                "--health-url",
+                health_url,
+            ],
+            cwd=clone_repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text(encoding="utf-8") == "restarted"
+    assert _git(clone_repo, "rev-parse", "HEAD") == target_head
+    assert "0.9.1" in result.stdout
+    assert "reinic" in result.stdout.lower()
+
+
+def test_update_script_rolls_back_on_mismatched_health_version(tmp_path: Path) -> None:
+    clone_repo, before_head, _, env = _setup_patch_update_fixture(tmp_path)
+    env["JOBHUNTER_RESTART_CMD"] = "true"
+
+    with _mock_health_server(200, {"status": "ok", "version": "0.9.0"}) as health_url:
+        result = subprocess.run(
+            [
+                str(clone_repo / "scripts" / "update.sh"),
+                "--yes",
+                "--branch",
+                "main",
+                "--skip-deps",
+                "--health-url",
+                health_url,
+            ],
+            cwd=clone_repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert result.returncode != 0
+    assert _git(clone_repo, "rev-parse", "HEAD") == before_head
+    combined = (result.stdout + "\n" + result.stderr).lower()
+    assert "rollback" in combined
+    assert "0.9.1" in combined
+
+
+def test_update_script_rolls_back_on_health_timeout(tmp_path: Path) -> None:
+    clone_repo, before_head, _, env = _setup_patch_update_fixture(tmp_path)
+    env["JOBHUNTER_RESTART_CMD"] = "true"
+
+    with _mock_health_server(503, {"status": "starting"}) as health_url:
+        result = subprocess.run(
+            [
+                str(clone_repo / "scripts" / "update.sh"),
+                "--yes",
+                "--branch",
+                "main",
+                "--skip-deps",
+                "--health-url",
+                health_url,
+            ],
+            cwd=clone_repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert result.returncode != 0
+    assert _git(clone_repo, "rev-parse", "HEAD") == before_head
+    assert "rollback" in (result.stdout + "\n" + result.stderr).lower()
+
+
+def test_update_script_restart_mode_none_skips_restart_and_health(tmp_path: Path) -> None:
+    clone_repo, _, target_head, env = _setup_patch_update_fixture(tmp_path)
+    marker = tmp_path / "should_not_exist.marker"
+    env["JOBHUNTER_RESTART_CMD"] = f'printf "bad" > "{marker}"'
+
+    result = subprocess.run(
+        [
+            str(clone_repo / "scripts" / "update.sh"),
+            "--yes",
+            "--branch",
+            "main",
+            "--skip-deps",
+            "--restart-mode",
+            "none",
+            "--health-url",
+            "http://127.0.0.1:1/health",
+        ],
+        cwd=clone_repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists()
+    assert _git(clone_repo, "rev-parse", "HEAD") == target_head
+
+
+def test_update_script_rejects_invalid_restart_mode(tmp_path: Path) -> None:
+    _, _, clone_repo = _init_local_git_pair(tmp_path, "0.9.0")
+    env = os.environ.copy()
+    env["JOBHUNTER_PYTHON_BIN"] = sys.executable
+    env["PYTHONPATH"] = str(REPO_ROOT)
+
+    result = subprocess.run(
+        [str(clone_repo / "scripts" / "update.sh"), "--restart-mode", "foo"],
+        cwd=clone_repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "--restart-mode" in result.stderr
+    assert "foo" in result.stderr
+
+
+def test_update_script_rolls_back_on_restart_cmd_failure(tmp_path: Path) -> None:
+    clone_repo, before_head, _, env = _setup_patch_update_fixture(tmp_path)
+    env["JOBHUNTER_RESTART_CMD"] = "exit 42"
+
+    result = subprocess.run(
+        [
+            str(clone_repo / "scripts" / "update.sh"),
+            "--yes",
+            "--branch",
+            "main",
+            "--skip-deps",
+        ],
+        cwd=clone_repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert _git(clone_repo, "rev-parse", "HEAD") == before_head
+    assert "rollback" in (result.stdout + "\n" + result.stderr).lower()

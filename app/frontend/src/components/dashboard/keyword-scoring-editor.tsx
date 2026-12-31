@@ -3,6 +3,7 @@ import { cn } from "cn"
 import {
   CheckIcon,
   GlobeIcon,
+  InfoIcon,
   MapPinIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -11,7 +12,11 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
-import { ChipListEditor } from "@/components/dashboard/chip-list-editor"
+import {
+  type ChipInterceptResult,
+  ChipListEditor,
+  normalizeChipToken,
+} from "@/components/dashboard/chip-list-editor"
 import { TrackColorDot } from "@/components/dashboard/offer-badges"
 import {
   ExperienceAndTtlCard,
@@ -101,6 +106,60 @@ const PORTAL_PREVIEW_LABELS: Record<string, string> = {
 
 const PORTAL_PREVIEW_ORDER = ["computrabajo", "indeed_cffi", "linkedin_guest"]
 
+const NON_GEOGRAPHIC_LOCATION_TOKENS = new Set([
+  "hibrido",
+  "hybrid",
+  "presencial",
+  "onsite",
+  "on-site",
+  "in-person",
+  "semi-presencial",
+  "semipresencial",
+  "full-time",
+  "part-time",
+])
+
+const COMPOSITE_LOCATION_ALIASES: Record<string, string[]> = {
+  "buenos-aires-amba": ["caba", "gba"],
+  "buenos aires": ["caba", "gba"],
+  "buenos aires (caba + gba)": ["caba", "gba"],
+  amba: ["caba", "gba"],
+  "solo caba (capital federal)": ["caba"],
+  "solo gba (gran buenos aires)": ["gba"],
+}
+
+function resolveSmartLocationPresetIds(
+  raw: string,
+  presets: LocationPresetView[]
+): string[] {
+  const normalized = normalizeChipToken(raw)
+  if (!normalized) return []
+
+  const availableIds = new Set(presets.map((preset) => preset.id))
+  const aliasIds = COMPOSITE_LOCATION_ALIASES[normalized]
+  if (aliasIds) {
+    const validAliasIds = aliasIds.filter((id) => availableIds.has(id))
+    if (validAliasIds.length > 0) return validAliasIds
+  }
+
+  for (const preset of presets) {
+    if (
+      normalized === normalizeChipToken(preset.id) ||
+      normalized === normalizeChipToken(preset.label)
+    ) {
+      return [preset.id]
+    }
+  }
+
+  for (const preset of presets) {
+    if ((preset.synonyms ?? []).some((syn) => normalizeChipToken(syn) === normalized)) {
+      return [preset.id]
+    }
+  }
+
+  return []
+}
+
 function formatPortalPreview(
   preview: Record<string, string[]>
 ): Array<{ portalKey: string; portalLabel: string; summary: string }> {
@@ -126,8 +185,8 @@ function mergeTrackLocations(presetIds: string[], manualLocations: string[]): st
   for (const raw of [...presetIds, ...manualLocations]) {
     const trimmed = raw.trim()
     if (!trimmed) continue
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) continue
+    const key = normalizeChipToken(trimmed)
+    if (!key || seen.has(key)) continue
     seen.add(key)
     merged.push(trimmed)
   }
@@ -331,6 +390,9 @@ export function KeywordScoringEditor({
   const presetIdByLower = new Map(
     locationPresets.map((preset) => [preset.id.toLowerCase(), preset.id])
   )
+  const presetLabelById = new Map(
+    locationPresets.map((preset) => [preset.id, preset.label])
+  )
   const activePresetIds = new Set<string>()
   const manualLocations: string[] = []
   for (const rawLocation of draft.locations) {
@@ -341,6 +403,7 @@ export function KeywordScoringEditor({
       manualLocations.push(rawLocation)
     }
   }
+  const bothCabaAndGbaActive = activePresetIds.has("caba") && activePresetIds.has("gba")
 
   const handleToggleLocationPreset = (presetId: string) => {
     const nextPresetIds = locationPresets
@@ -352,13 +415,67 @@ export function KeywordScoringEditor({
     }))
   }
 
+  const handleInterceptManualLocation = (trimmedValue: string): ChipInterceptResult => {
+    const normalized = normalizeChipToken(trimmedValue)
+    if (NON_GEOGRAPHIC_LOCATION_TOKENS.has(normalized)) {
+      return {
+        handled: true,
+        notice: `«${trimmedValue}» es una modalidad de trabajo, no una ubicación. Configurala en «Modalidad de trabajo».`,
+        clearInput: false,
+      }
+    }
+
+    const matchedIds = resolveSmartLocationPresetIds(trimmedValue, locationPresets)
+    if (matchedIds.length === 0) {
+      return { handled: false }
+    }
+
+    const newlyActivated = matchedIds.filter((id) => !activePresetIds.has(id))
+    if (newlyActivated.length === 0) {
+      const coveredLabels = matchedIds
+        .map((id) => `«${presetLabelById.get(id) ?? id}»`)
+        .join(" y ")
+      const zonePhrase =
+        matchedIds.length === 1
+          ? `la zona inteligente ${coveredLabels}`
+          : `las zonas inteligentes ${coveredLabels}`
+      return {
+        handled: true,
+        notice: `«${trimmedValue}» ya está cubierta por ${zonePhrase}. No hace falta agregarla manualmente.`,
+        clearInput: false,
+      }
+    }
+
+    const nextPresetSet = new Set([...activePresetIds, ...matchedIds])
+    const orderedPresetIds = locationPresets
+      .map((preset) => preset.id)
+      .filter((id) => nextPresetSet.has(id))
+    mutateDraft((cur) => ({
+      ...cur,
+      locations: mergeTrackLocations(orderedPresetIds, manualLocations),
+    }))
+
+    const activatedLabels = newlyActivated
+      .map((id) => `«${presetLabelById.get(id) ?? id}»`)
+      .join(" y ")
+    const activatedPhrase =
+      newlyActivated.length === 1
+        ? `Se activó automáticamente la zona inteligente ${activatedLabels}`
+        : `Se activaron automáticamente las zonas inteligentes ${activatedLabels}`
+    return {
+      handled: true,
+      notice: `${activatedPhrase} en lugar de agregar «${trimmedValue}» como ubicación manual.`,
+      clearInput: true,
+    }
+  }
+
   const handleChangeManualLocations = (nextManuals: string[]) => {
     const nextPresetSet = new Set(activePresetIds)
     const cleanManuals: string[] = []
     for (const item of nextManuals) {
-      const matchedPresetId = presetIdByLower.get(item.trim().toLowerCase())
-      if (matchedPresetId) {
-        nextPresetSet.add(matchedPresetId)
+      const matchedIds = resolveSmartLocationPresetIds(item, locationPresets)
+      if (matchedIds.length > 0) {
+        for (const id of matchedIds) nextPresetSet.add(id)
       } else {
         cleanManuals.push(item)
       }
@@ -907,6 +1024,15 @@ export function KeywordScoringEditor({
                         )
                       })}
                     </div>
+                    {bothCabaAndGbaActive && (
+                      <Alert className="bg-muted/40">
+                        <InfoIcon aria-hidden="true" />
+                        <AlertDescription className="text-xs leading-relaxed">
+                          Al combinar CABA y GBA, Indeed consolida ambas zonas en una sola búsqueda
+                          «Buenos Aires» sin duplicar consultas.
+                        </AlertDescription>
+                      </Alert>
+                    )}
                   </FieldSet>
                 )}
 
@@ -917,6 +1043,7 @@ export function KeywordScoringEditor({
                   placeholder="ej. Córdoba, Rosario"
                   values={manualLocations}
                   variant="outline"
+                  onInterceptAdd={handleInterceptManualLocation}
                   onChange={handleChangeManualLocations}
                 />
 

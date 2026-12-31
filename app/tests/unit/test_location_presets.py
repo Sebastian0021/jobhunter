@@ -23,7 +23,7 @@ from app.hermes.profiles import (
     save_track_profile_yaml,
     save_user_profile_yaml,
 )
-from app.shared.config import EnvSettings, load_master_facts
+from app.shared.config import EnvSettings, load_master_facts, load_tracks
 from app.shared.contracts import (
     AppYamlConfig,
     HermesConfig,
@@ -35,10 +35,13 @@ from app.shared.contracts import (
     WorkMode,
 )
 from app.shared.locations import (
+    canonicalize_locations,
     expand_location_match_terms,
     has_remote_location_preset,
+    is_non_geographic_location_token,
     list_location_presets,
     resolve_location_preset,
+    resolve_location_preset_ids,
     translate_locations_for_portal,
 )
 
@@ -81,22 +84,38 @@ class _FakeIndeedResponse:
 def test_location_presets_catalog_and_resolution_precedence() -> None:
     presets = list_location_presets()
     assert [preset.id for preset in presets] == [
-        "buenos-aires-amba",
         "caba",
         "gba",
         "remoto-argentina",
     ]
-    assert all(preset.description.strip() for preset in presets)
+    assert [preset.label for preset in presets] == [
+        "CABA (Capital Federal)",
+        "GBA (Gran Buenos Aires)",
+        "Remoto desde Argentina",
+    ]
+    for preset in presets:
+        assert preset.description.strip()
+        assert "Computrabajo:" not in preset.description
+        assert "Indeed:" not in preset.description
+        assert "LinkedIn:" not in preset.description
+        assert len(preset.synonyms) > 0
 
     # Exact IDs and labels
-    assert resolve_location_preset("buenos-aires-amba") is not None
-    assert resolve_location_preset("buenos-aires-amba").id == "buenos-aires-amba"  # type: ignore[union-attr]
-    assert resolve_location_preset("Buenos Aires (CABA + GBA)").id == "buenos-aires-amba"  # type: ignore[union-attr]
+    assert resolve_location_preset_ids("caba") == ("caba",)
+    assert resolve_location_preset_ids("CABA (Capital Federal)") == ("caba",)
+    assert resolve_location_preset_ids("Solo CABA (Capital Federal)") == ("caba",)
     assert resolve_location_preset("Solo CABA (Capital Federal)").id == "caba"  # type: ignore[union-attr]
+
+    assert resolve_location_preset_ids("gba") == ("gba",)
+    assert resolve_location_preset_ids("GBA (Gran Buenos Aires)") == ("gba",)
+    assert resolve_location_preset_ids("Solo GBA (Gran Buenos Aires)") == ("gba",)
     assert resolve_location_preset("Solo GBA (Gran Buenos Aires)").id == "gba"  # type: ignore[union-attr]
+
+    assert resolve_location_preset_ids("remoto-argentina") == ("remoto-argentina",)
+    assert resolve_location_preset_ids("Remoto desde Argentina") == ("remoto-argentina",)
     assert resolve_location_preset("Remoto desde Argentina").id == "remoto-argentina"  # type: ignore[union-attr]
 
-    # Specific presets win over broad buenos-aires-amba
+    # Synonyms resolve to their single atomic preset
     assert resolve_location_preset("CABA").id == "caba"  # type: ignore[union-attr]
     assert resolve_location_preset("Capital Federal").id == "caba"  # type: ignore[union-attr]
     assert resolve_location_preset("Autonomous City of Buenos Aires").id == "caba"  # type: ignore[union-attr]
@@ -106,9 +125,15 @@ def test_location_presets_catalog_and_resolution_precedence() -> None:
     assert resolve_location_preset("Gran Buenos Aires").id == "gba"  # type: ignore[union-attr]
     assert resolve_location_preset("Zona Norte").id == "gba"  # type: ignore[union-attr]
 
-    # Broad AMBA / legacy Buenos Aires
-    assert resolve_location_preset("Buenos Aires").id == "buenos-aires-amba"  # type: ignore[union-attr]
-    assert resolve_location_preset("AMBA").id == "buenos-aires-amba"  # type: ignore[union-attr]
+    # Legacy composite aliases resolve to ("caba", "gba") and single-preset helper returns None
+    for alias in (
+        "buenos-aires-amba",
+        "Buenos Aires",
+        "Buenos Aires (CABA + GBA)",
+        "AMBA",
+    ):
+        assert resolve_location_preset_ids(alias) == ("caba", "gba")
+        assert resolve_location_preset(alias) is None
 
     # Remote preset
     remote = resolve_location_preset("Remoto")
@@ -116,23 +141,114 @@ def test_location_presets_catalog_and_resolution_precedence() -> None:
     assert remote.id == "remoto-argentina"
     assert remote.is_remote is True
 
-    # Unknown free text returns None
+    # Unknown free text returns empty tuple / None
+    assert resolve_location_preset_ids("Córdoba") == ()
     assert resolve_location_preset("Córdoba") is None
+    assert resolve_location_preset_ids("   ") == ()
     assert resolve_location_preset("   ") is None
 
 
+def test_non_geographic_tokens_and_canonicalize_locations() -> None:
+    for token in (
+        "híbrido",
+        "hibrido",
+        "HYBRID",
+        "presencial",
+        "onsite",
+        "on-site",
+        "in-person",
+        "semi-presencial",
+        "semipresencial",
+        "full-time",
+        "part-time",
+    ):
+        assert is_non_geographic_location_token(token) is True
+
+    for valid in ("CABA", "Córdoba", "Remoto", "Buenos Aires", ""):
+        assert is_non_geographic_location_token(valid) is False
+
+    noisy = [
+        "caba",
+        "gba",
+        "remoto-argentina",
+        "CABA",
+        "Capital Federal",
+        "Buenos Aires",
+        "GBA",
+        "Remoto",
+        "Argentina",
+        "híbrido",
+        "hibrido",
+    ]
+    assert canonicalize_locations(noisy) == ["caba", "gba", "remoto-argentina"]
+    assert translate_locations_for_portal(noisy, "indeed_cffi") == ["Buenos Aires", "Remoto"]
+    assert translate_locations_for_portal(noisy, "computrabajo") == [
+        "capital-federal",
+        "buenos-aires-gba",
+        "",
+    ]
+    assert translate_locations_for_portal(noisy, "linkedin_guest") == [
+        "Buenos Aires, Argentina",
+        "Greater Buenos Aires, Argentina",
+        "Argentina",
+    ]
+
+    # Legacy aliases expand cleanly and dedupe free text accent/case-insensitively
+    assert canonicalize_locations(["buenos-aires-amba"]) == ["caba", "gba"]
+    assert canonicalize_locations(["Buenos Aires"]) == ["caba", "gba"]
+    assert canonicalize_locations(["AMBA"]) == ["caba", "gba"]
+    assert canonicalize_locations(["Solo CABA (Capital Federal)"]) == ["caba"]
+    assert canonicalize_locations(["Solo GBA (Gran Buenos Aires)"]) == ["gba"]
+    assert canonicalize_locations(
+        [
+            "Córdoba",
+            "cordoba",
+            "CORDOBA",
+            "presencial",
+            "Solo CABA (Capital Federal)",
+            "Capital Federal",
+        ]
+    ) == ["caba", "Córdoba"]
+
+
 def test_expand_terms_remote_detection_and_portal_translation() -> None:
-    expanded = expand_location_match_terms(["Buenos Aires", "Córdoba"])
+    expanded = expand_location_match_terms(["Buenos Aires", "Córdoba", "híbrido"])
     assert "caba" in expanded
     assert "capital federal" in expanded
     assert "autonomous city of buenos aires" in expanded
     assert "gran buenos aires" in expanded
+    assert "buenos aires" in expanded
+    assert "amba" in expanded
+    assert "buenos aires-gba" in expanded
     assert "cordoba" in expanded
+    assert "hibrido" not in expanded
     assert len(expanded) == len(set(expanded))
+
+    expanded_pair = expand_location_match_terms(["caba", "gba"])
+    assert "buenos aires" in expanded_pair
+    assert "amba" in expanded_pair
+    assert "buenos aires-gba" in expanded_pair
+
+    expanded_caba_only = expand_location_match_terms(["caba"])
+    assert "caba" in expanded_caba_only
+    assert "amba" not in expanded_caba_only
 
     assert has_remote_location_preset(["remoto-argentina"]) is True
     assert has_remote_location_preset(["Remoto desde Argentina"]) is True
     assert has_remote_location_preset(["caba", "Córdoba"]) is False
+
+    # Indeed consolidates caba + gba into single "Buenos Aires", preserving order
+    assert translate_locations_for_portal(["caba", "gba"], "indeed_cffi") == ["Buenos Aires"]
+    assert translate_locations_for_portal(["gba", "remoto-argentina", "caba"], "indeed_cffi") == [
+        "Buenos Aires",
+        "Remoto",
+    ]
+    assert translate_locations_for_portal(["caba"], "indeed_cffi") == [
+        "Capital Federal, Buenos Aires"
+    ]
+    assert translate_locations_for_portal(["gba"], "indeed_cffi") == [
+        "Gran Buenos Aires, Buenos Aires"
+    ]
 
     assert translate_locations_for_portal(["buenos-aires-amba"], "computrabajo") == [
         "capital-federal",
@@ -148,10 +264,16 @@ def test_expand_terms_remote_detection_and_portal_translation() -> None:
     assert translate_locations_for_portal(["remoto-argentina"], "indeed_cffi") == ["Remoto"]
     assert translate_locations_for_portal(["remoto-argentina"], "linkedin_guest") == ["Argentina"]
 
-    # Free text preserved (and slugified for Computrabajo)
-    assert translate_locations_for_portal(["Córdoba"], "computrabajo") == ["cordoba"]
-    assert translate_locations_for_portal(["Córdoba"], "indeed_cffi") == ["Córdoba"]
-    assert translate_locations_for_portal(["Córdoba"], "linkedin_guest") == ["Córdoba"]
+    # Free text preserved (slugified for Computrabajo), accent-deduped, non-geographic stripped
+    assert translate_locations_for_portal(["Córdoba", "cordoba", "presencial"], "computrabajo") == [
+        "cordoba"
+    ]
+    assert translate_locations_for_portal(["Córdoba", "cordoba", "híbrido"], "indeed_cffi") == [
+        "Córdoba"
+    ]
+    assert translate_locations_for_portal(
+        ["Córdoba", "cordoba", "full-time"], "linkedin_guest"
+    ) == ["Córdoba"]
 
 
 @pytest.mark.parametrize(
@@ -444,7 +566,41 @@ def test_linkedin_translates_presets_free_text_and_fallback() -> None:
     ) == [("SRE", "Argentina"), ("ML Engineer", None)]
 
 
-def test_user_track_scoring_api_exposes_location_presets(tmp_path: Path) -> None:
+def test_resolve_portal_query_locations_accent_and_case_insensitive_dedup() -> None:
+    cfg = IngestorConfig(
+        id="indeed-ar",
+        type="indeed_cffi",
+        enabled=True,
+        params={},
+    )
+    tracks = [
+        TrackProfile(
+            track_id="t1",
+            enabled=True,
+            ingestors=["indeed-ar"],
+            search_queries=["técnico soporte"],
+            locations=["Córdoba"],
+        ),
+        TrackProfile(
+            track_id="t2",
+            enabled=True,
+            ingestors=["indeed-ar"],
+            search_queries=["Tecnico Soporte"],
+            locations=["cordoba"],
+        ),
+    ]
+    pairs = resolve_portal_query_locations(
+        cfg,
+        tracks,
+        portal="indeed_cffi",
+        fallback_param_key="location",
+    )
+    assert pairs == [("técnico soporte", "Córdoba")]
+
+
+def test_user_track_scoring_api_exposes_location_presets_and_canonicalizes(
+    tmp_path: Path,
+) -> None:
     data_dir = tmp_path / "data"
     users_dir = data_dir / "users"
     config_path = data_dir / "config.yaml"
@@ -475,7 +631,7 @@ def test_user_track_scoring_api_exposes_location_presets(tmp_path: Path) -> None
             track_id="backend",
             display_name="Backend",
             enabled=True,
-            locations=["buenos-aires-amba"],
+            locations=["buenos-aires-amba", "Capital Federal", "híbrido", "Córdoba", "cordoba"],
         ).model_dump(mode="json"),
         tracks_dir,
         db_path=db_path,
@@ -494,22 +650,55 @@ def test_user_track_scoring_api_exposes_location_presets(tmp_path: Path) -> None
     res = client.get("/api/users/ana/tracks/backend/scoring")
     assert res.status_code == 200
     body = res.json()
+    assert body["locations"] == ["caba", "gba", "Córdoba"]
     presets = body["location_presets"]
     assert [p["id"] for p in presets] == [
-        "buenos-aires-amba",
         "caba",
         "gba",
         "remoto-argentina",
     ]
-    amba = presets[0]
-    assert amba["label"] == "Buenos Aires (CABA + GBA)"
-    assert amba["is_remote"] is False
-    assert amba["portal_preview"]["computrabajo"] == ["capital-federal", "buenos-aires-gba"]
-    assert amba["portal_preview"]["indeed_cffi"] == ["Buenos Aires"]
-    assert amba["portal_preview"]["linkedin_guest"] == [
-        "Buenos Aires, Argentina",
-        "Greater Buenos Aires, Argentina",
-    ]
-    remote = presets[3]
+    caba = presets[0]
+    assert caba["label"] == "CABA (Capital Federal)"
+    assert caba["is_remote"] is False
+    assert "capital federal" in caba["synonyms"]
+    assert caba["portal_preview"]["computrabajo"] == ["capital-federal"]
+    assert caba["portal_preview"]["indeed_cffi"] == ["Capital Federal, Buenos Aires"]
+    assert caba["portal_preview"]["linkedin_guest"] == ["Buenos Aires, Argentina"]
+    remote = presets[2]
     assert remote["is_remote"] is True
+    assert "remoto" in remote["synonyms"]
     assert remote["portal_preview"]["computrabajo"] == [""]
+
+    # PUT canonicalizes noisy locations and persists canonical values to YAML
+    put_res = client.put(
+        "/api/users/ana/tracks/backend/scoring",
+        json={
+            "search_queries": ["python"],
+            "target_roles": ["Backend"],
+            "required_keywords": [],
+            "preferred_keywords": [],
+            "dealbreakers": [],
+            "locations": [
+                "caba",
+                "gba",
+                "remoto-argentina",
+                "CABA",
+                "Capital Federal",
+                "Buenos Aires",
+                "GBA",
+                "Remoto",
+                "Argentina",
+                "híbrido",
+                "hibrido",
+                "Mendoza",
+                "mendoza",
+            ],
+            "lexical_scoring": {"keyword_weights": {"python": 5.0}},
+        },
+    )
+    assert put_res.status_code == 200
+    put_body = put_res.json()
+    assert put_body["config"]["locations"] == ["caba", "gba", "remoto-argentina", "Mendoza"]
+
+    persisted = load_tracks(tracks_dir)["backend"]
+    assert persisted.locations == ["caba", "gba", "remoto-argentina", "Mendoza"]

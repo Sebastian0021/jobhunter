@@ -88,7 +88,7 @@ from app.shared.contracts import (
     WorkMode,
 )
 from app.shared.db import init_db, write_transaction
-from app.shared.locations import list_location_presets
+from app.shared.locations import canonicalize_locations, list_location_presets
 
 
 def _parse_dt(raw: str | None) -> datetime | None:
@@ -1566,6 +1566,7 @@ def _location_presets_view() -> list[LocationPresetView]:
             label=preset.label,
             description=preset.description,
             is_remote=preset.is_remote,
+            synonyms=list(preset.synonyms),
             portal_preview={
                 portal: list(values) for portal, values in preset.portal_translations.items()
             },
@@ -1595,7 +1596,7 @@ def _track_to_scoring_view(
         required_keywords=list(track.required_keywords),
         preferred_keywords=list(track.preferred_keywords),
         dealbreakers=list(track.dealbreakers),
-        locations=list(track.locations),
+        locations=canonicalize_locations(track.locations),
         location_presets=_location_presets_view(),
         work_modes=list(track.work_modes),
         salary_expectation=track.salary_expectation,
@@ -1653,7 +1654,7 @@ def update_track_scoring_config(
         "required_keywords": _clean_str_list(update.required_keywords),
         "preferred_keywords": _clean_str_list(update.preferred_keywords),
         "dealbreakers": _clean_str_list(update.dealbreakers),
-        "locations": _clean_str_list(update.locations),
+        "locations": canonicalize_locations(update.locations),
         "lexical_scoring": update.lexical_scoring,
     }
     if update.display_name is not None:

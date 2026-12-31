@@ -6,6 +6,12 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 
+export interface ChipInterceptResult {
+  handled: boolean
+  notice?: string
+  clearInput?: boolean
+}
+
 export interface ChipListEditorProps {
   id: string
   label: string
@@ -14,6 +20,16 @@ export interface ChipListEditorProps {
   values: string[]
   variant?: "secondary" | "outline" | "destructive"
   onChange: (next: string[]) => void
+  onInterceptAdd?: (trimmedValue: string) => ChipInterceptResult
+}
+
+export function normalizeChipToken(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
 }
 
 export function ChipListEditor({
@@ -24,21 +40,33 @@ export function ChipListEditor({
   values,
   variant = "secondary",
   onChange,
+  onInterceptAdd,
 }: ChipListEditorProps) {
   const [draft, setDraft] = React.useState("")
-  const [duplicateNotice, setDuplicateNotice] = React.useState<string | null>(null)
+  const [inlineNotice, setInlineNotice] = React.useState<string | null>(null)
 
   const handleAdd = () => {
     const trimmed = draft.trim()
     if (!trimmed) return
-    const existing = values.find((item) => item.toLowerCase() === trimmed.toLowerCase())
+    if (onInterceptAdd) {
+      const intercepted = onInterceptAdd(trimmed)
+      if (intercepted.handled) {
+        setInlineNotice(intercepted.notice ?? null)
+        if (intercepted.clearInput) {
+          setDraft("")
+        }
+        return
+      }
+    }
+    const normalized = normalizeChipToken(trimmed)
+    const existing = values.find((item) => normalizeChipToken(item) === normalized)
     if (existing) {
-      setDuplicateNotice(
-        `Ya está agregada como «${existing}» (no distingue mayúsculas ni minúsculas).`
+      setInlineNotice(
+        `Ya está agregada como «${existing}» (no distingue mayúsculas ni tildes).`
       )
       return
     }
-    setDuplicateNotice(null)
+    setInlineNotice(null)
     onChange([...values, trimmed])
     setDraft("")
   }
@@ -53,7 +81,7 @@ export function ChipListEditor({
           value={draft}
           onChange={(event) => {
             setDraft(event.target.value)
-            if (duplicateNotice) setDuplicateNotice(null)
+            if (inlineNotice) setInlineNotice(null)
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -68,14 +96,14 @@ export function ChipListEditor({
           Agregar
         </Button>
       </div>
-      {duplicateNotice && (
+      {inlineNotice && (
         <p
           role="status"
           aria-live="polite"
           className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400"
         >
           <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>{duplicateNotice}</span>
+          <span>{inlineNotice}</span>
         </p>
       )}
       {values.length > 0 && (
@@ -87,7 +115,7 @@ export function ChipListEditor({
                 type="button"
                 aria-label={`Quitar ${item}`}
                 onClick={() => {
-                  setDuplicateNotice(null)
+                  setInlineNotice(null)
                   onChange(values.filter((v) => v !== item))
                 }}
                 className="inline-flex cursor-pointer items-center justify-center rounded-full opacity-75 transition-opacity hover:opacity-100"

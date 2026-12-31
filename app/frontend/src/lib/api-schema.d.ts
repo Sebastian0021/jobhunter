@@ -140,6 +140,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/updates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Apply System Update */
+        post: operations["api_apply_system_update_api_system_updates_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Check System Updates */
+        get: operations["api_check_system_updates_api_system_updates_check_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/updates/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get System Update Status */
+        get: operations["api_get_system_update_status_api_system_updates_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tracks": {
         parameters: {
             query?: never;
@@ -1314,6 +1365,8 @@ export interface components {
             portal_preview: {
                 [key: string]: string[];
             };
+            /** Synonyms */
+            synonyms: string[];
         };
         /** ManualOfferRequest */
         ManualOfferRequest: {
@@ -1809,6 +1862,79 @@ export interface components {
             /** Work Modes */
             work_modes: components["schemas"]["WorkMode"][];
         };
+        /** UpdateApplyRequest */
+        UpdateApplyRequest: {
+            /**
+             * Allow Major
+             * @default false
+             */
+            allow_major: boolean;
+        };
+        /** UpdateCheckView */
+        UpdateCheckView: {
+            /** Block Reason */
+            block_reason: string | null;
+            /** Branch */
+            branch: string;
+            /** Can Apply */
+            can_apply: boolean;
+            /**
+             * Changelog Notes
+             * @default
+             */
+            changelog_notes: string;
+            /** Checked At */
+            checked_at: string;
+            /** Current Commit */
+            current_commit: string;
+            /** Current Version */
+            current_version: string;
+            /** Remote */
+            remote: string;
+            /** Requires Major Confirm */
+            requires_major_confirm: boolean;
+            /** Target Commit */
+            target_commit: string;
+            /** Target Version */
+            target_version: string;
+            /** Update Available */
+            update_available: boolean;
+            /**
+             * Update Kind
+             * @enum {string}
+             */
+            update_kind: "none" | "patch" | "minor" | "major";
+            /** Working Tree Clean */
+            working_tree_clean: boolean;
+        };
+        /** UpdateStatusView */
+        UpdateStatusView: {
+            /** Current Version */
+            current_version: string | null;
+            /** Error Message */
+            error_message: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * Log Tail
+             * @default
+             */
+            log_tail: string;
+            /** Pid */
+            pid: number | null;
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Status
+             * @default idle
+             * @enum {string}
+             */
+            status: "idle" | "running" | "restarting" | "completed" | "error";
+            /** Target Version */
+            target_version: string | null;
+            /** Update Kind */
+            update_kind: ("none" | "patch" | "minor" | "major") | null;
+        };
         /** UserContactProfile */
         UserContactProfile: {
             /**
@@ -2197,6 +2323,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_apply_system_update_api_system_updates_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateApplyRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatusView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_check_system_updates_api_system_updates_check_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckView"];
+                };
+            };
+        };
+    };
+    api_get_system_update_status_api_system_updates_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatusView"];
                 };
             };
         };

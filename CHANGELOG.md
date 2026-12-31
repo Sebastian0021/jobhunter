@@ -8,27 +8,29 @@ utilizando tags limpios (`vMAJOR.MINOR.PATCH`).
 
 ## [Sin publicar]
 
-## [0.9.1] - 2026-12-31
+## [0.10.0] - 2026-12-31
 
 ### Agregado
-- **Catálogo de Zonas inteligentes (`app/shared/locations.py`):** presets canónicos `buenos-aires-amba` (*Buenos Aires (CABA + GBA)*), `caba` (*Solo CABA (Capital Federal)*), `gba` (*Solo GBA (Gran Buenos Aires)*) y `remoto-argentina` (*Remoto desde Argentina*), con traducción automática por motor (`computrabajo`, `indeed_cffi`, `linkedin_guest`), expansión de sinónimos en `prefilter.py` y exposición en API/OpenAPI (`location_presets`).
-- **Selector visual de Zonas inteligentes en el Dashboard:** botones toggle en *Exclusiones, ubicación y umbral* separados de *Ubicaciones manuales adicionales*, con detalle de cómo se traduce cada zona en los portales, más pie contextual (`CardFooter`) con el botón **Guardar y recalcular ofertas** cuando hay cambios sin guardar.
-- **Resiliencia ante HTTP `429` y `503` en `html_common.py` y `linkedin_ingestor.py`:** soporte para `Retry-After` acotado, backoff exponencial con jitter y corte temprano tras bloqueos consecutivos de rate-limit, con reporte de degradación/error en `pipeline.py`, `scraper_runs` y eventos SSE `ingestor_done`.
+- **Zonas inteligentes atómicas (`app/shared/locations.py`):** 3 bloques componibles (`caba`, `gba`, `remoto-argentina`) con alias legacy retrocompatibles (`buenos-aires-amba`, `Buenos Aires`, `AMBA`), filtrado automático de tokens no geográficos (`híbrido`, `presencial`, etc.), `canonicalize_locations()` en API/YAML, `location_presets[*].synonyms` en OpenAPI, expansión de sinónimos en `prefilter.py` y traducción automática por motor (`computrabajo`, `indeed_cffi`, `linkedin_guest`).
+- **Consolidación automática en Indeed:** cuando `caba` y `gba` están activos juntos, el conector emite una sola búsqueda `"Buenos Aires"` sin duplicar consultas, con nota informativa en la interfaz.
+- **Reinicio automático y verificación `/health.version` en `scripts/update.sh`:** soporte para `--restart-mode auto|systemd|docker|uvicorn|none`, `--health-url`, variables `JOBHUNTER_RESTART_CMD`, `JOBHUNTER_SYSTEMD_SERVICE`, `JOBHUNTER_PID_FILE` y `JOBHUNTER_HEALTH_URL`, con rollback automático ante timeout o versión incorrecta tras el reinicio.
+- **Actualizaciones en 1 click desde el Dashboard:** módulo `app/backend/api/update_manager.py`, endpoints `GET /api/system/updates/check`, `POST /api/system/updates/apply` y `GET /api/system/updates/status` con lock anti-concurrencia (`409`), guardia `allow_major` y runner desacoplado, más botón **Buscar actualizaciones** en `TopBar` con indicador visual y diálogo `UpdateDialog` con logs en vivo y recarga automática tras el reinicio.
+- **Resiliencia ante HTTP `429` y `503` en `html_common.py` y `linkedin_ingestor.py`:** soporte para `Retry-After` acotado, backoff exponencial con jitter y corte temprano tras bloqueos consecutivos de rate-limit, con trazabilidad en `pipeline.py`, `scraper_runs` y eventos SSE `ingestor_done`.
 - **Soporte de `## [Sin publicar]` en `app/shared/update_verify.py`:** el extractor de notas reconoce tanto `## [Sin publicar]` como `## [Unreleased]`.
 
 ### Cambiado
 - **Releases y notas de parches 100% en español:** traducción completa de `CHANGELOG.md` (incluyendo historial `0.7.0`–`0.9.0`) y de las categorías de `.github/release.yml` (`Agregado`, `Cambiado`, `Corregido`, `Documentación`, `Mantenimiento`, `Otros cambios`).
-- **Alertas ámbar diferenciadas para avisos parciales de rate-limit:** `IngestProgressDrawer` y `ScrapersPanel` distinguen advertencias parciales (por ejemplo, consultas limitadas por LinkedIn con ofertas parciales) de fallos totales.
+- **Selector visual de Zonas inteligentes simplificado en el Dashboard:** 3 bloques atómicos sin descripciones redundantes en *Exclusiones, ubicación y umbral* separados de *Ubicaciones manuales adicionales*, con `CardFooter` contextual de guardado (*Guardar y recalcular ofertas*) y alertas ámbar diferenciadas en `IngestProgressDrawer` y `ScrapersPanel`.
 
 ### Corregido
-- **Etiquetas duplicadas silenciosas en `ChipListEditor`:** al intentar agregar una etiqueta ya existente (sin distinguir mayúsculas ni minúsculas), ahora se muestra un aviso inline accesible en español en lugar de descartarla en silencio.
-- **Rate-limit silencioso en LinkedIn Guest:** si `linkedin_guest` devuelve `0` ofertas debido a bloqueos `HTTP 429`, `scraper_runs` ahora registra `status = error` y el motivo en `error_message` en lugar de reportar `success`.
+- **Blindaje anti-duplicación en 3 capas para ubicaciones:** deduplicación *accent-insensitive* y *case-insensitive* (NFKD) en `html_common.py` y `ChipListEditor`, más intercepción inteligente (`onInterceptAdd`) en *Ubicaciones manuales adicionales* para bloquear duplicados o modalidades de trabajo y activar zonas apagadas con avisos inline accesibles en español.
+- **Rate-limit silencioso en LinkedIn Guest:** si `linkedin_guest` devuelve `0` ofertas por bloqueos `HTTP 429`, `scraper_runs` ahora registra `status = error` y el motivo en `error_message` en lugar de reportar `success`.
 
 ### Notas de migración
-- **Cero migraciones SQLite:** `0.9.1` es 100% retrocompatible con `data/`, `.env`, `contact.yaml` y archivos `tracks/*.yaml` existentes.
-- Las ubicaciones previas cargadas como texto libre (`"Buenos Aires"`, `"CABA"`, `"GBA"`, `"Remoto"`, etc.) siguen funcionando sin cambios y se traducen automáticamente a sinónimos y parámetros de cada portal.
+- **Cero migraciones SQLite destructivas:** `0.10.0` es 100% retrocompatible con `data/`, `.env`, `contact.yaml` y archivos `tracks/*.yaml` existentes.
+- Los perfiles con ubicaciones legacy (`"buenos-aires-amba"`, `"Buenos Aires"`, `"AMBA"`, `"CABA"`, `"GBA"`, `"Remoto"`) se canonicalizan automáticamente a las 3 zonas atómicas sin perder filtros.
 - `AEOK` (`aeok_ingestor.py`) permanece sin cambios en esta versión.
-- Comando recomendado de actualización: `./scripts/update.sh --check` seguido de `./scripts/update.sh`.
+- Comando recomendado de actualización: `./scripts/update.sh --check` seguido de `./scripts/update.sh` (o desde el botón **Buscar actualizaciones** en el Dashboard).
 
 ## [0.9.0] - 2026-12-31
 

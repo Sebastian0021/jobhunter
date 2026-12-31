@@ -23,6 +23,10 @@ export type ApplicationStatus = Schemas["ApplicationStatus"]
 export type ApplicationUpdateRequest = Schemas["ApplicationUpdateRequest"]
 export type ScraperHealthResponse = Schemas["ScraperHealthResponse"]
 export type IngestorHealthItem = Schemas["IngestorHealthItem"]
+export type HealthLivenessResponse = Schemas["HealthLivenessResponse"]
+export type UpdateCheckView = Schemas["UpdateCheckView"]
+export type UpdateApplyRequest = Schemas["UpdateApplyRequest"]
+export type UpdateStatusView = Schemas["UpdateStatusView"]
 export type PrepareCvRequest = Schemas["PrepareCvRequest"]
 export type PrepareCvOptionsRequest = Schemas["PrepareCvOptionsRequest"]
 export type PrepareCvResponse = Schemas["PrepareCvResponse"]
@@ -260,6 +264,21 @@ export const fetchUserIngestStatus = (userId: string) =>
 
 export const getUserIngestStreamUrl = (userId: string) =>
   `/api/users/${enc(userId)}/ingest/stream`
+
+// --- System health & 1-click updates ---
+
+export const fetchHealth = () => request<HealthLivenessResponse>("GET", "/health")
+
+export const checkSystemUpdates = () =>
+  request<UpdateCheckView>("GET", "/api/system/updates/check")
+
+export const applySystemUpdate = (allowMajor = false) =>
+  request<UpdateStatusView>("POST", "/api/system/updates/apply", {
+    body: { allow_major: allowMajor } satisfies UpdateApplyRequest,
+  })
+
+export const fetchSystemUpdateStatus = () =>
+  request<UpdateStatusView>("GET", "/api/system/updates/status")
 
 // --- Global / legacy compatibility clients ---
 

@@ -238,6 +238,7 @@ class LocationPresetView(ApiModel):
     label: str
     description: str
     is_remote: bool = False
+    synonyms: list[str] = Field(default_factory=list)
     portal_preview: dict[str, list[str]] = Field(default_factory=dict)
 
 
@@ -445,3 +446,40 @@ class MasterFactsUpdateRequest(ApiModel):
     certifications: list[CertificationEntryInput] = Field(default_factory=list)
     languages: list[LanguageEntryInput] = Field(default_factory=list)
     projects: list[ProjectEntryInput] = Field(default_factory=list)
+
+
+UpdateKindLiteral = Literal["none", "patch", "minor", "major"]
+UpdateJobStatusLiteral = Literal["idle", "running", "restarting", "completed", "error"]
+
+
+class UpdateCheckView(ApiModel):
+    current_version: str
+    target_version: str
+    current_commit: str
+    target_commit: str
+    remote: str
+    branch: str
+    update_kind: UpdateKindLiteral
+    update_available: bool
+    working_tree_clean: bool
+    can_apply: bool
+    requires_major_confirm: bool
+    block_reason: str | None = None
+    changelog_notes: str = ""
+    checked_at: str
+
+
+class UpdateApplyRequest(ApiModel):
+    allow_major: bool = False
+
+
+class UpdateStatusView(ApiModel):
+    status: UpdateJobStatusLiteral = "idle"
+    current_version: str | None = None
+    target_version: str | None = None
+    update_kind: UpdateKindLiteral | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    pid: int | None = None
+    log_tail: str = ""
+    error_message: str | None = None
