@@ -21,6 +21,7 @@ import { TrackColorDot } from "@/components/dashboard/offer-badges"
 import { OffersWorkbench } from "@/components/dashboard/offers-workbench"
 import { ScrapersPanel } from "@/components/dashboard/scrapers-panel"
 import { TopBar } from "@/components/dashboard/top-bar"
+import { UpdateDialog } from "@/components/dashboard/update-dialog"
 import { UserPicker } from "@/components/dashboard/user-picker"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -47,6 +48,7 @@ import {
   type ScraperHealthResponse,
   type TrackSummary,
   type UserSummary,
+  checkSystemUpdates,
   fetchScraperHealth,
   fetchUserApplications,
   fetchUserJobDetail,
@@ -132,6 +134,8 @@ export function App() {
   const [refreshTick, setRefreshTick] = React.useState(0)
   const [usersTick, setUsersTick] = React.useState(0)
   const [ingestDialogOpen, setIngestDialogOpen] = React.useState(false)
+  const [updateDialogOpen, setUpdateDialogOpen] = React.useState(false)
+  const [updateAvailable, setUpdateAvailable] = React.useState(false)
   const allowSelectionFallbackRef = React.useRef(false)
 
   const activeUser = React.useMemo(
@@ -176,6 +180,20 @@ export function App() {
     activeUserId && selectedJobId != null
       ? `${activeUserId}:${selectedJobId}:${selectedTrackId ?? "all"}`
       : null
+
+  React.useEffect(() => {
+    let cancelled = false
+    checkSystemUpdates()
+      .then((result) => {
+        if (!cancelled) setUpdateAvailable(result.update_available)
+      })
+      .catch(() => {
+        // Silent background check: ignore network/offline errors.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   React.useEffect(() => {
     let cancelled = false
@@ -491,6 +509,8 @@ export function App() {
             refreshing={bootLoading || jobsLoading}
             onRefresh={() => void triggerRefresh()}
             onOpenScrapersTab={() => setActiveTab("scrapers")}
+            updateAvailable={updateAvailable}
+            onOpenUpdateDialog={() => setUpdateDialogOpen(true)}
             searchSlot={
               <Button
                 type="button"
@@ -517,6 +537,11 @@ export function App() {
 
           <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6">
             <IngestProgressDrawer controller={ingest} />
+            <UpdateDialog
+              open={updateDialogOpen}
+              onOpenChange={setUpdateDialogOpen}
+              onCheckCompleted={(result) => setUpdateAvailable(result.update_available)}
+            />
             <IngestLaunchDialog
               open={ingestDialogOpen}
               onOpenChange={setIngestDialogOpen}
