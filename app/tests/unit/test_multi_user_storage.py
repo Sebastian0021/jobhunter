@@ -143,6 +143,7 @@ def test_migration_003_preserves_existing_phase6_rows_under_default_user(tmp_pat
             "003_users.sql",
             "004_cv_variants.sql",
             "005_cv_qa_warnings.sql",
+            "006_offer_chat.sql",
         ]
 
         # Verify FK integrity and pragma restoration.

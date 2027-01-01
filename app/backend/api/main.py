@@ -19,6 +19,11 @@ from app.backend.ai.config import (
 from app.backend.ai.resolver import LlmClientProtocol, resolve_llm_client
 from app.backend.api.ingest_runner import IngestAlreadyRunningError, IngestJobManager
 from app.backend.api.routers.ai_settings import build_ai_settings_router
+from app.backend.api.routers.offer_chat import (
+    OfferChatStreamHandler,
+    OfferCvCompiler,
+    build_offer_chat_router,
+)
 from app.backend.api.schemas import (
     ApplicationsListResponse,
     ApplicationUpdateRequest,
@@ -150,6 +155,8 @@ def create_app(
     client_factory: Callable[[RuntimeBundle], LlmClientProtocol] | None = None,
     ai_connection_tester: Callable[[UserAiSettings, str], AiConnectionTestResult] | None = None,
     ai_models_fetcher: Callable[[UserAiSettings], AiModelsListResponse] | None = None,
+    offer_chat_stream_handler: OfferChatStreamHandler | None = None,
+    offer_cv_compiler: OfferCvCompiler | None = None,
     ingest_manager: IngestJobManager | None = None,
     ingestor_registry: IngestorRegistry | None = None,
     frontend_dist_dir: Path | None = None,
@@ -866,6 +873,14 @@ def create_app(
             lambda uid: _bundle(uid),
             connection_tester=ai_connection_tester,
             models_fetcher=ai_models_fetcher,
+        )
+    )
+    fastapi_app.include_router(
+        build_offer_chat_router(
+            lambda uid: _bundle(uid),
+            pii_loader=lambda: pii,
+            cv_compiler=offer_cv_compiler,
+            stream_handler=offer_chat_stream_handler,
         )
     )
 

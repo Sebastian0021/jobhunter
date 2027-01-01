@@ -281,7 +281,11 @@ def test_migration_004_preserves_phase7_applications_with_default_cv_variants(
             )
 
         newly_applied = apply_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
-        assert newly_applied == ["004_cv_variants.sql", "005_cv_qa_warnings.sql"]
+        assert newly_applied == [
+            "004_cv_variants.sql",
+            "005_cv_qa_warnings.sql",
+            "006_offer_chat.sql",
+        ]
 
         row = conn.execute(
             "SELECT user_id, job_id, track_id, status, cv_pdf_path, cv_variants_json, notes "
