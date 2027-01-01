@@ -8,6 +8,7 @@ import httpx2
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -113,7 +114,15 @@ def build_pydantic_ai_model(
             api_key=effective_api_key,
             http_client=client,
         )
-        return OpenAIChatModel(model_name, provider=openai_provider)
+        profile = (
+            OpenAIModelProfile(
+                supports_thinking=True,
+                openai_chat_thinking_field="reasoning_content",
+            )
+            if settings.provider == "opencode_go_openai"
+            else None
+        )
+        return OpenAIChatModel(model_name, provider=openai_provider, profile=profile)
 
     anthropic_provider = AnthropicProvider(
         base_url=effective_base_url,
