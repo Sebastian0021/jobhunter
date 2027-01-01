@@ -1,6 +1,7 @@
 """Native AI subsystem package (BYOK configuration, provider factory, and resolver)."""
 
 from app.backend.ai.catalog import list_provider_models
+from app.backend.ai.chat_agent import build_offer_chat_agent, dispatch_offer_chat_stream
 from app.backend.ai.chat_schemas import (
     ChatQaViolation,
     ClearOfferChatResponse,
@@ -25,6 +26,7 @@ from app.backend.ai.chat_store import (
     save_cv_history_version,
     set_primary_cv_version,
 )
+from app.backend.ai.chat_tools import OfferChatDeps, register_offer_chat_tools
 from app.backend.ai.config import (
     AI_PROVIDER_PRESETS,
     AiConfigurationError,
@@ -82,6 +84,7 @@ __all__ = [
     "CompiledCvHistoryItem",
     "LlmClientProtocol",
     "NativeLlmClient",
+    "OfferChatDeps",
     "OfferChatMessageView",
     "OfferChatMode",
     "OfferChatRole",
@@ -92,10 +95,12 @@ __all__ = [
     "append_chat_message",
     "apply_ai_settings_update",
     "apply_connection_test_overrides",
+    "build_offer_chat_agent",
     "build_opencode_session_id",
     "build_provider_http_client",
     "build_pydantic_ai_model",
     "clear_chat_messages",
+    "dispatch_offer_chat_stream",
     "extract_latest_draft",
     "get_cv_history_item",
     "get_cv_history_pdf_path",
@@ -107,6 +112,7 @@ __all__ = [
     "load_offer_for_chat",
     "load_user_ai_settings",
     "mask_api_key",
+    "register_offer_chat_tools",
     "resolve_effective_base_url",
     "resolve_llm_client",
     "resolve_model_for_role",
