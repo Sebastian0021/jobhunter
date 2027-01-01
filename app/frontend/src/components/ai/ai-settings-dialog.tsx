@@ -23,7 +23,7 @@ export function AiSettingsDialog({
 }: AiSettingsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Configurar IA</DialogTitle>
           <DialogDescription>

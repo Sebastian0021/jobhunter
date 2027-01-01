@@ -10,7 +10,12 @@ from typing import Annotated, Literal
 from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from app.backend.ai.config import AiConnectionTestResult, AiExecutionError, UserAiSettings
+from app.backend.ai.config import (
+    AiConnectionTestResult,
+    AiExecutionError,
+    AiModelsListResponse,
+    UserAiSettings,
+)
 from app.backend.ai.resolver import LlmClientProtocol, resolve_llm_client
 from app.backend.api.ingest_runner import IngestAlreadyRunningError, IngestJobManager
 from app.backend.api.routers.ai_settings import build_ai_settings_router
@@ -144,6 +149,7 @@ def create_app(
     pii: PiiSettings | None = None,
     client_factory: Callable[[RuntimeBundle], LlmClientProtocol] | None = None,
     ai_connection_tester: Callable[[UserAiSettings, str], AiConnectionTestResult] | None = None,
+    ai_models_fetcher: Callable[[UserAiSettings], AiModelsListResponse] | None = None,
     ingest_manager: IngestJobManager | None = None,
     ingestor_registry: IngestorRegistry | None = None,
     frontend_dist_dir: Path | None = None,
@@ -859,6 +865,7 @@ def create_app(
         build_ai_settings_router(
             lambda uid: _bundle(uid),
             connection_tester=ai_connection_tester,
+            models_fetcher=ai_models_fetcher,
         )
     )
 

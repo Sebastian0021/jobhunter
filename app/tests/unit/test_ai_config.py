@@ -46,7 +46,7 @@ def test_load_default_ai_settings_when_file_missing(tmp_path: Path) -> None:
     assert loaded.enabled is False
     assert loaded.provider == "opencode_go_openai"
     assert loaded.api_key == ""
-    assert loaded.default_model == "glm-5"
+    assert loaded.default_model == "glm-5.3"
     assert resolve_effective_base_url(loaded) == "https://opencode.ai/inference/go/openai/v1"
     preset_ids = [preset.id for preset in AI_PROVIDER_PRESETS]
     assert preset_ids == [

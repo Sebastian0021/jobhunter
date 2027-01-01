@@ -183,6 +183,61 @@ def test_post_test_connection_uses_injected_tester_and_scrubs_secret_on_error(
     assert "[REDACTED]" in err_body["error_detail"]
 
 
+def test_post_ai_models_uses_injected_fetcher_and_preserves_stored_key(
+    tmp_path: Path,
+) -> None:
+    from app.backend.ai.config import AiModelOptionView, AiModelsListResponse
+
+    env = build_api_test_env(tmp_path, with_profiles=True)
+    secret = "sk-models-route-secret-8888"
+    captured: list[UserAiSettings] = []
+
+    def fake_fetcher(settings: UserAiSettings) -> AiModelsListResponse:
+        captured.append(settings)
+        return AiModelsListResponse(
+            provider=settings.provider,
+            models=[
+                AiModelOptionView(id="glm-5.3", label="GLM-5.3", featured=True),
+                AiModelOptionView(id="kimi-k3.1-pro", label="Kimi K3.1 Pro", featured=True),
+            ],
+            source="live",
+            warning=f"Aviso con {settings.api_key}" if settings.api_key else "",
+        )
+
+    client = TestClient(create_app(env, ai_models_fetcher=fake_fetcher))
+    client.put(
+        "/api/users/default/ai-settings",
+        json={
+            "enabled": True,
+            "provider": "opencode_go_openai",
+            "api_key": secret,
+            "default_model": "glm-5.3",
+        },
+    )
+
+    resp = client.post(
+        "/api/users/default/ai-settings/models",
+        json={"provider": "opencode_go_openai"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "live"
+    assert [m["id"] for m in body["models"]] == ["glm-5.3", "kimi-k3.1-pro"]
+    assert len(captured) == 1
+    assert captured[0].api_key == secret
+    assert secret not in resp.text
+    assert "[REDACTED]" in body["warning"]
+
+    assert client.post("/api/users/no-such-user/ai-settings/models", json={}).status_code == 404
+    assert (
+        client.post(
+            "/api/users/default/ai-settings/models",
+            json={"base_url": "file:///etc/passwd"},
+        ).status_code
+        == 422
+    )
+
+
 def test_unknown_user_returns_404(tmp_path: Path) -> None:
     env = build_api_test_env(tmp_path, with_profiles=True)
     client = TestClient(create_app(env))

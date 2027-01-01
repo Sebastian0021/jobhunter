@@ -114,7 +114,7 @@ class UserAiSettings(StrictModel):
     provider: AiProviderKind = "opencode_go_openai"
     base_url: str = ""
     api_key: str = ""
-    default_model: str = "glm-5"
+    default_model: str = "glm-5.3"
     scoring_model: str = ""
     tailoring_model: str = ""
     chat_model: str = ""
@@ -183,6 +183,20 @@ class AiConnectionTestResult(StrictModel):
     latency_ms: int = Field(ge=0)
     reply_preview: str = ""
     error_detail: str = ""
+
+
+class AiModelOptionView(StrictModel):
+    id: str
+    label: str
+    featured: bool = False
+    description: str = ""
+
+
+class AiModelsListResponse(StrictModel):
+    provider: AiProviderKind
+    models: list[AiModelOptionView]
+    source: Literal["live", "fallback"]
+    warning: str = ""
 
 
 def get_provider_preset(provider: AiProviderKind) -> AiProviderPresetView:

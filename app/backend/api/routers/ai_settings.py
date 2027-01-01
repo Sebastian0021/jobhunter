@@ -8,11 +8,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, HTTPException, status
 
+from app.backend.ai.catalog import list_provider_models
 from app.backend.ai.config import (
     AiConfigurationError,
     AiConnectionTestRequest,
     AiConnectionTestResult,
     AiExecutionError,
+    AiModelsListResponse,
     AiSettingsPublicView,
     AiSettingsUpdateRequest,
     UserAiSettings,
@@ -29,6 +31,7 @@ from app.shared.config import RuntimeBundle
 
 BundleLoader = Callable[[str], RuntimeBundle]
 ConnectionTester = Callable[[UserAiSettings, str], AiConnectionTestResult]
+ModelsFetcher = Callable[[UserAiSettings], AiModelsListResponse]
 
 
 @contextmanager
@@ -50,6 +53,7 @@ def build_ai_settings_router(
     bundle_loader: BundleLoader,
     *,
     connection_tester: ConnectionTester | None = None,
+    models_fetcher: ModelsFetcher | None = None,
 ) -> APIRouter:
     """Create the /api/users/{user_id}/ai-settings router without importing main.py."""
     router = APIRouter(tags=["ai"])
@@ -58,6 +62,11 @@ def build_ai_settings_router(
         if connection_tester is not None:
             return connection_tester(settings, user_id)
         return run_ai_connection_test(settings, user_id=user_id)
+
+    def _fetch_models(settings: UserAiSettings) -> AiModelsListResponse:
+        if models_fetcher is not None:
+            return models_fetcher(settings)
+        return list_provider_models(settings)
 
     @router.get(
         "/api/users/{user_id}/ai-settings",
@@ -121,6 +130,29 @@ def build_ai_settings_router(
                             candidate.api_key,
                         )
                     }
+                )
+            return result
+
+    @router.post(
+        "/api/users/{user_id}/ai-settings/models",
+        response_model=AiModelsListResponse,
+    )
+    def api_list_user_ai_models(
+        user_id: str,
+        payload: Annotated[AiConnectionTestRequest | None, Body()] = None,
+    ) -> AiModelsListResponse:
+        with _ai_http_errors():
+            bundle = bundle_loader(user_id)
+            existing = load_user_ai_settings(bundle.env, bundle.user.user_id)
+            candidate = (
+                apply_connection_test_overrides(existing, payload)
+                if payload is not None
+                else existing
+            )
+            result = _fetch_models(candidate)
+            if result.warning:
+                return result.model_copy(
+                    update={"warning": sanitize_error_message(result.warning, candidate.api_key)}
                 )
             return result
 

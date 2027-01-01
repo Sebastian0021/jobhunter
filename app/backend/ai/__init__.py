@@ -1,5 +1,6 @@
 """Native AI subsystem package (BYOK configuration, provider factory, and resolver)."""
 
+from app.backend.ai.catalog import list_provider_models
 from app.backend.ai.config import (
     AI_PROVIDER_PRESETS,
     AiConfigurationError,
@@ -7,6 +8,8 @@ from app.backend.ai.config import (
     AiConnectionTestResult,
     AiEngineKind,
     AiExecutionError,
+    AiModelOptionView,
+    AiModelsListResponse,
     AiProviderKind,
     AiProviderPresetView,
     AiSettingsPublicView,
@@ -43,6 +46,8 @@ __all__ = [
     "AiConnectionTestResult",
     "AiEngineKind",
     "AiExecutionError",
+    "AiModelOptionView",
+    "AiModelsListResponse",
     "AiProviderKind",
     "AiProviderPresetView",
     "AiSettingsPublicView",
@@ -57,6 +62,7 @@ __all__ = [
     "build_pydantic_ai_model",
     "get_provider_preset",
     "is_local_base_url",
+    "list_provider_models",
     "load_user_ai_settings",
     "mask_api_key",
     "resolve_effective_base_url",
