@@ -278,6 +278,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/{user_id}/ai-settings/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api List User Ai Models */
+        post: operations["api_list_user_ai_models_api_users__user_id__ai_settings_models_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{user_id}/ai-settings/test": {
         parameters: {
             query?: never;
@@ -736,6 +753,43 @@ export interface components {
              * @default
              */
             reply_preview: string;
+        };
+        /** AiModelOptionView */
+        AiModelOptionView: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Featured
+             * @default false
+             */
+            featured: boolean;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** AiModelsListResponse */
+        AiModelsListResponse: {
+            /** Models */
+            models: components["schemas"]["AiModelOptionView"][];
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "opencode_go_openai" | "opencode_go_anthropic" | "openai_compatible" | "anthropic";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "fallback";
+            /**
+             * Warning
+             * @default
+             */
+            warning: string;
         };
         /** AiProviderPresetView */
         AiProviderPresetView: {
@@ -2775,6 +2829,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiSettingsPublicView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_list_user_ai_models_api_users__user_id__ai_settings_models_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AiConnectionTestRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiModelsListResponse"];
                 };
             };
             /** @description Validation Error */

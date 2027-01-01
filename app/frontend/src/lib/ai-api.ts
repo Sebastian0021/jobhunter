@@ -14,6 +14,8 @@ export type AiSettingsPublicView = Schemas["AiSettingsPublicView"]
 export type AiSettingsUpdateRequest = Schemas["AiSettingsUpdateRequest"]
 export type AiConnectionTestRequest = Schemas["AiConnectionTestRequest"]
 export type AiConnectionTestResult = Schemas["AiConnectionTestResult"]
+export type AiModelOptionView = Schemas["AiModelOptionView"]
+export type AiModelsListResponse = Schemas["AiModelsListResponse"]
 
 const enc = encodeURIComponent
 
@@ -27,5 +29,12 @@ export const testUserAiConnection = (userId: string, body?: AiConnectionTestRequ
   request<AiConnectionTestResult>(
     "POST",
     `/api/users/${enc(userId)}/ai-settings/test`,
+    body !== undefined ? { body } : {}
+  )
+
+export const fetchUserAiModels = (userId: string, body?: AiConnectionTestRequest) =>
+  request<AiModelsListResponse>(
+    "POST",
+    `/api/users/${enc(userId)}/ai-settings/models`,
     body !== undefined ? { body } : {}
   )
