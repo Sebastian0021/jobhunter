@@ -14,6 +14,7 @@ import {
   LanguagesIcon,
   MailIcon,
   MapPinIcon,
+  MessageSquareTextIcon,
   MoreHorizontalIcon,
   SendIcon,
   ShieldAlertIcon,
@@ -21,6 +22,7 @@ import {
   SparklesIcon,
 } from "lucide-react"
 
+import { OfferChatSheet } from "@/components/ai/offer-chat-sheet"
 import {
   ApplicationStatusBadge,
   TrackColorDot,
@@ -177,6 +179,7 @@ export function OfferDossier({
   const [savingApp, setSavingApp] = React.useState(false)
   const [rejecting, setRejecting] = React.useState(false)
   const [rejectDialogOpen, setRejectDialogOpen] = React.useState(false)
+  const [chatOpen, setChatOpen] = React.useState(false)
   const [cvLanguageOverride, setCvLanguageOverride] = React.useState<CvLanguageOption | null>(null)
   const [cvPanelOverride, setCvPanelOverride] = React.useState<boolean | null>(null)
   const [evidenceCount, setEvidenceCount] = React.useState<number | null>(null)
@@ -547,6 +550,13 @@ export function OfferDossier({
                   <SendIcon data-icon="inline-start" />
                 )}
                 {currentStatus === "applied" ? "Postulada" : "Me postulé"}
+              </Button>
+            )}
+
+            {trackId && (
+              <Button type="button" variant="outline" onClick={() => setChatOpen(true)}>
+                <MessageSquareTextIcon data-icon="inline-start" />
+                Asistente CV (Chat IA)
               </Button>
             )}
 
@@ -1094,6 +1104,14 @@ export function OfferDossier({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {trackId && (
+        <OfferChatSheet
+          open={chatOpen} onOpenChange={setChatOpen} userId={userId} jobId={job.id}
+          trackId={trackId} jobTitle={job.title} company={job.company}
+          defaultLanguage={cvLanguage === "en" ? "en" : "es"} onOfferMutated={onMutated}
+        />
+      )}
     </>
   )
 }
