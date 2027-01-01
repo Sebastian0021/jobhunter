@@ -534,6 +534,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get Offer Chat State */
+        get: operations["api_get_offer_chat_state_api_users__user_id__jobs__job_id__tracks__track_id__chat_get"];
+        put?: never;
+        post?: never;
+        /** Api Clear Offer Chat */
+        delete: operations["api_clear_offer_chat_api_users__user_id__jobs__job_id__tracks__track_id__chat_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/chat/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Stream Offer Chat */
+        post: operations["api_stream_offer_chat_api_users__user_id__jobs__job_id__tracks__track_id__chat_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/cv-compile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Compile Offer Cv Draft */
+        post: operations["api_compile_offer_cv_draft_api_users__user_id__jobs__job_id__tracks__track_id__cv_compile_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/cv-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api List Offer Cv History */
+        get: operations["api_list_offer_cv_history_api_users__user_id__jobs__job_id__tracks__track_id__cv_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/cv-history/{version_id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Download Offer Cv Version Pdf */
+        get: operations["api_download_offer_cv_version_pdf_api_users__user_id__jobs__job_id__tracks__track_id__cv_history__version_id__pdf_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/cv-history/{version_id}/primary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Set Primary Offer Cv Version */
+        post: operations["api_set_primary_offer_cv_version_api_users__user_id__jobs__job_id__tracks__track_id__cv_history__version_id__primary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{user_id}/jobs/{job_id}/tracks/{track_id}/cv.pdf": {
         parameters: {
             query?: never;
@@ -1018,6 +1121,15 @@ export interface components {
              */
             url: string;
         };
+        /** ChatQaViolation */
+        ChatQaViolation: {
+            /** Code */
+            code: string;
+            /** Field Path */
+            field_path: string;
+            /** Message */
+            message: string;
+        };
         /** CleanupRequest */
         CleanupRequest: {
             /** Max Days Override */
@@ -1044,6 +1156,43 @@ export interface components {
             removed_orphan_jobs: number;
             /** User Id */
             user_id: string;
+        };
+        /** ClearOfferChatResponse */
+        ClearOfferChatResponse: {
+            /** Deleted Messages */
+            deleted_messages: number;
+        };
+        /** CompiledCvHistoryItem */
+        CompiledCvHistoryItem: {
+            /** Created At */
+            created_at: string;
+            draft: components["schemas"]["TailoredCvDraft"];
+            /** Id */
+            id: number;
+            /**
+             * Is Primary
+             * @default false
+             */
+            is_primary: boolean;
+            /**
+             * Language
+             * @enum {string}
+             */
+            language: "es" | "en";
+            /** Pdf Url */
+            pdf_url: string;
+            /** Qa Warnings */
+            qa_warnings: components["schemas"]["ChatQaViolation"][];
+        };
+        /** CompileOfferCvDraftRequest */
+        CompileOfferCvDraftRequest: {
+            draft: components["schemas"]["TailoredCvDraft"];
+            /**
+             * Language
+             * @default es
+             * @enum {string}
+             */
+            language: "es" | "en";
         };
         /** CvHallucinationErrorResponse */
         CvHallucinationErrorResponse: {
@@ -1674,6 +1823,43 @@ export interface components {
             /** Summary Facts */
             summary_facts?: components["schemas"]["SummaryFactInput"][];
         };
+        /** OfferChatMessageView */
+        OfferChatMessageView: {
+            /** Content */
+            content: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant" | "system";
+        };
+        /** OfferChatStateResponse */
+        OfferChatStateResponse: {
+            /** Cv History */
+            cv_history: components["schemas"]["CompiledCvHistoryItem"][];
+            /** Job Id */
+            job_id: number;
+            latest_draft: components["schemas"]["TailoredCvDraft"] | null;
+            /** Messages */
+            messages: components["schemas"]["OfferChatMessageView"][];
+            /** Session Id */
+            session_id: string;
+            /** Track Id */
+            track_id: string;
+            /** User Id */
+            user_id: string;
+        };
+        /** OfferCvHistoryResponse */
+        OfferCvHistoryResponse: {
+            /** Items */
+            items: components["schemas"]["CompiledCvHistoryItem"][];
+        };
         /** PrepareCvOptionsRequest */
         PrepareCvOptionsRequest: {
             /** Language */
@@ -1877,6 +2063,150 @@ export interface components {
             statement: string;
             /** Tags */
             tags?: string[];
+        };
+        /** TailoredCertificationItem */
+        TailoredCertificationItem: {
+            /**
+             * Date
+             * @default
+             */
+            date: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Issuer
+             * @default
+             */
+            issuer: string;
+            /** Name */
+            name: string;
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+        };
+        /** TailoredCvDraft */
+        TailoredCvDraft: {
+            /** Certifications */
+            certifications?: components["schemas"]["TailoredCertificationItem"][];
+            /** Education */
+            education?: components["schemas"]["TailoredEducationItem"][];
+            /** Experience */
+            experience?: components["schemas"]["TailoredExperienceItem"][];
+            /** Form Answers */
+            form_answers?: {
+                [key: string]: string;
+            };
+            /**
+             * Headline
+             * @default
+             */
+            headline: string;
+            /** Languages */
+            languages?: components["schemas"]["TailoredLanguageItem"][];
+            /** Projects */
+            projects?: components["schemas"]["TailoredProjectItem"][];
+            /** Skills */
+            skills?: components["schemas"]["TailoredSkillGroup"][];
+            /** Summary */
+            summary?: components["schemas"]["TailoredTextClaim"][];
+            /** Track Id */
+            track_id: string;
+        };
+        /** TailoredEducationItem */
+        TailoredEducationItem: {
+            /**
+             * Area
+             * @default
+             */
+            area: string;
+            /** Degree */
+            degree: string;
+            /**
+             * End Date
+             * @default
+             */
+            end_date: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Institution */
+            institution: string;
+            /**
+             * Start Date
+             * @default
+             */
+            start_date: string;
+        };
+        /** TailoredExperienceItem */
+        TailoredExperienceItem: {
+            /**
+             * End Date
+             * @default present
+             */
+            end_date: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Highlights */
+            highlights?: components["schemas"]["TailoredTextClaim"][];
+            /**
+             * Location
+             * @default
+             */
+            location: string;
+            /** Organization */
+            organization: string;
+            /** Role */
+            role: string;
+            /** Start Date */
+            start_date: string;
+        };
+        /** TailoredLanguageItem */
+        TailoredLanguageItem: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Language */
+            language: string;
+            /**
+             * Proficiency
+             * @default
+             */
+            proficiency: string;
+        };
+        /** TailoredProjectItem */
+        TailoredProjectItem: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Highlights */
+            highlights?: components["schemas"]["TailoredTextClaim"][];
+            /** Name */
+            name: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+        };
+        /** TailoredSkillGroup */
+        TailoredSkillGroup: {
+            /** Category */
+            category: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Items */
+            items?: string[];
+        };
+        /** TailoredTextClaim */
+        TailoredTextClaim: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Text */
+            text: string;
         };
         /** TrackMatchView */
         TrackMatchView: {
@@ -3388,6 +3718,245 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KanbanApplicationItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_get_offer_chat_state_api_users__user_id__jobs__job_id__tracks__track_id__chat_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferChatStateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_clear_offer_chat_api_users__user_id__jobs__job_id__tracks__track_id__chat_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearOfferChatResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_stream_offer_chat_api_users__user_id__jobs__job_id__tracks__track_id__chat_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Vercel AI SDK v6 streaming response for per-offer chat. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_compile_offer_cv_draft_api_users__user_id__jobs__job_id__tracks__track_id__cv_compile_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompileOfferCvDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompiledCvHistoryItem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CvHallucinationErrorResponse"];
+                };
+            };
+        };
+    };
+    api_list_offer_cv_history_api_users__user_id__jobs__job_id__tracks__track_id__cv_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferCvHistoryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_download_offer_cv_version_pdf_api_users__user_id__jobs__job_id__tracks__track_id__cv_history__version_id__pdf_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Compiled CV version PDF stored in offer history. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_set_primary_offer_cv_version_api_users__user_id__jobs__job_id__tracks__track_id__cv_history__version_id__primary_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+                track_id: string;
+                user_id: string;
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompiledCvHistoryItem"];
                 };
             };
             /** @description Validation Error */
