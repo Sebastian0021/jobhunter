@@ -52,12 +52,14 @@ export function OfferChatSheet({
   const [language, setLanguage] = React.useState<OfferCvLanguage>(defaultLanguage)
   const [activeTab, setActiveTab] = React.useState("chat")
   const [input, setInput] = React.useState("")
-  const [loadingState, setLoadingState] = React.useState(false)
+  const scopeKey = `${userId}:${jobId}:${trackId}`
+  const [loadedKey, setLoadedKey] = React.useState<string | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [clearing, setClearing] = React.useState(false)
   const [cvHistory, setCvHistory] = React.useState<CompiledCvHistoryItem[]>([])
   const [aiSettingsOpen, setAiSettingsOpen] = React.useState(false)
   const bottomRef = React.useRef<HTMLDivElement | null>(null)
+  const loadingState = open && loadedKey !== scopeKey
 
   const refreshHistory = React.useCallback(async () => {
     const res = await fetchOfferCvHistory(userId, jobId, trackId)
@@ -79,18 +81,19 @@ export function OfferChatSheet({
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
-    setLoadingState(true)
-    setLoadError(null)
     fetchOfferChatState(userId, jobId, trackId)
       .then((state) => {
         if (cancelled) return
+        setLoadError(null)
         setMessages(hydrateOfferChatMessages(state.messages))
         setCvHistory(state.cv_history)
       })
-      .catch((err) => { if (!cancelled) setLoadError(err instanceof Error ? err.message : "No se pudo cargar el chat.") })
-      .finally(() => { if (!cancelled) setLoadingState(false) })
+      .catch((err) => {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : "No se pudo cargar el chat.")
+      })
+      .finally(() => { if (!cancelled) setLoadedKey(scopeKey) })
     return () => { cancelled = true }
-  }, [open, userId, jobId, trackId, setMessages])
+  }, [open, userId, jobId, trackId, scopeKey, setMessages])
 
   React.useEffect(() => {
     if (open && activeTab === "chat") bottomRef.current?.scrollIntoView({ behavior: "smooth" })

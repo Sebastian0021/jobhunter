@@ -157,10 +157,16 @@ def _create_private_fixture(root: Path) -> tuple[Path, Path, Path]:
     return data_dir, db_path, env_path
 
 
+def _clean_git_env() -> dict[str, str]:
+    """Return a copy of os.environ stripped of GIT_* vars injected by git hooks/worktrees."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _git(cwd: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        env=_clean_git_env(),
         check=True,
         capture_output=True,
         text=True,
@@ -448,7 +454,7 @@ def test_update_script_check_mode_reports_without_mutating(tmp_path: Path) -> No
         "## [0.9.1] - 2026-12-31\n\n### Fixed\n- Hotfix for CV link rendering.",
     )
 
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["PYTHONPATH"] = str(REPO_ROOT)
 
@@ -476,7 +482,7 @@ def test_update_script_blocks_major_without_allow_major(tmp_path: Path) -> None:
         "## [1.0.0] - 2027-01-15\n\n### Migration Notes\n- Major GA release.",
     )
 
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["PYTHONPATH"] = str(REPO_ROOT)
 
@@ -513,7 +519,7 @@ def test_update_script_rolls_back_and_preserves_private_data_on_failure(tmp_path
         "c.execute('DELETE FROM applications;'); c.commit(); c.close()\" && exit 1"
     )
 
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["JOBHUNTER_DATA_DIR"] = str(data_dir)
@@ -558,7 +564,7 @@ def test_update_script_applies_patch_and_creates_backup_and_snapshot(tmp_path: P
         "## [0.9.1] - 2026-12-31\n\n### Fixed\n- Clean patch update.",
     )
 
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["JOBHUNTER_DATA_DIR"] = str(data_dir)
@@ -587,7 +593,7 @@ def test_run_staging_script_isolates_data_and_copies_safely(tmp_path: Path) -> N
     src_data, _, _ = _create_private_fixture(tmp_path / "prod")
     staging_dir = tmp_path / "staging-data"
 
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["JOBHUNTER_SOURCE_DATA_DIR"] = str(src_data)
 
@@ -775,7 +781,7 @@ def _setup_patch_update_fixture(
         target_version,
         f"## [{target_version}] - 2026-12-31\n\n### Corregido\n- Ajuste de prueba.",
     )
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["JOBHUNTER_DATA_DIR"] = str(data_dir)
@@ -904,7 +910,7 @@ def test_update_script_restart_mode_none_skips_restart_and_health(tmp_path: Path
 
 def test_update_script_rejects_invalid_restart_mode(tmp_path: Path) -> None:
     _, _, clone_repo = _init_local_git_pair(tmp_path, "0.9.0")
-    env = os.environ.copy()
+    env = _clean_git_env()
     env["JOBHUNTER_PYTHON_BIN"] = sys.executable
     env["PYTHONPATH"] = str(REPO_ROOT)
 
